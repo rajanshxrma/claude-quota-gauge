@@ -4,6 +4,102 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.27.0] - 2026-10-21
+
+Wed 21 Oct 2026.
+
+### Fixed
+- **Plugging in or unplugging shows at once.** The battery cell waited for
+  the writer's next full sample, which takes several seconds and then sleeps
+  for up to 8, so a charger plugged in did not show as charging for a while.
+  The background writer now reads `pmset -g batt` every second on a thread of
+  its own (it answers in about 10 ms) and rewrites the cache the moment the
+  power source, the state or the level changes; the slow samplers keep their
+  own cadence, and a redraw still only reads the cache. Measured on the
+  owner's Mac, the real writer with every sampler real and only `pmset`'s
+  answer flipped (8 flips at random moments each run): **0.26.0 took 9.1 s
+  on average and 16.8 s at worst** for the cache to carry the new state;
+  **0.27.0 takes 0.5 s on average and 1.0 s at worst**. The status line's
+  own 2 second timer comes on top of either. Read live on the same Mac on
+  its charger after the update, two level changes reached the cache 0.6 s
+  and 0.8 s after `pmset` first reported them. A power-only rewrite keeps the
+  sample's own time, so the stale mark still means what it says.
+  - The writer read the keepalive's time from inside the file, and a read
+    that landed between a render truncating it and writing it took the
+    session for idle and quit. It now reads the file's modification time.
+  - A writer leaves when its own file changes, so an update takes over
+    within a few seconds instead of the old code running for as long as a
+    session stays open. A writer from before 0.27.0 hands over by itself
+    within 90 seconds of the update (it no longer sees renders it
+    recognises), and the next redraw starts the new one.
+- **The work progress row no longer vanishes or breaks.** Every way found,
+  each with a test that fails on 0.26.0 and passes now
+  (`tests/test_progress_hardening.py`, 33 tests):
+  - *A shell without `CLAUDE_CODE_SESSION_ID`* could not set a bar.
+    `work-progress.py` now takes the session from Claude Code's own registry
+    of running sessions (`~/.claude/sessions/<pid>.json`) for the nearest
+    Claude Code process above it.
+  - *A session id that changes under a running session* (a cleared or
+    resumed conversation) lost the bar. Each write records the Claude Code
+    process; the status line keeps drawing a bar its process set under the
+    earlier id, and the next command moves the bar to the new id.
+  - *Untouched for 8 hours* hid the bar even while its session was still
+    working. It now hides only when the session's transcript has gone quiet
+    too; until then it stays up with its amber `quiet` mark.
+  - *Any error* in the row was swallowed and the row silently disappeared.
+    It now says why in a few words (`progress: this session's bar can't be
+    read; /progress sets it again`, `progress: couldn't draw the bar
+    (ValueError)`), and the rest of the status line draws as usual.
+  - *Terminal width.* The label, the step name and the bar never shrank and
+    wide characters counted as one column, so a long or Japanese label, or a
+    narrow terminal, made the row wider than the terminal and it wrapped (18
+    of the 124 recorded 0.22.1 rows in the test fixtures were wider than
+    their terminal). Widths are now measured in terminal columns; past the
+    note and the clock, the label, the step name and the bar shrink in turn,
+    and a row still too wide is cut at the edge. Rows that fitted are drawn
+    byte for byte as before.
+  - *A newline, tab or escape code* in a label, step or note broke the row
+    or reached the terminal; they are removed before drawing.
+  - *A step name with a comma* could not be given; `set --step NAME`
+    (repeated) takes any name.
+  - *A terminal whose encoding could not carry a character* lost the whole
+    status line to a `UnicodeEncodeError`; the character is now replaced.
+  - Checked and held, with tests: a redraw racing a stream of writes always
+    draws the bar (writes are a temporary file and a rename); an estimate
+    whose time has passed reads `past estimate`, never a negative time; many
+    commands from many sessions at once all count.
+  - *Bars of sessions that had ended* stayed on disk for a week. They are
+    now removed by the next command or session start once no running Claude
+    Code holds the session and neither the bar nor its transcript has
+    changed for 2 hours (`CLAUDE_USAGE_PROGRESS_PRUNE_HOURS`; 24 when Claude
+    Code keeps no registry).
+
+### Added
+- **Other sessions' bars.** The bar stays one per session, and a session
+  that never set one has none. Now every session also sees the bars other
+  live sessions have up, on one compact row under its own:
+  `other sessions  api migration · 50% · ~30m  │  data import · 20% · ~1h 30m`,
+  newest first, at most three, hidden when there are none. A session counts
+  as live while its bar was touched or its transcript written in the last 2
+  hours. `CLAUDE_USAGE_PROGRESS_OTHERS` (count, `0` hides it) and
+  `CLAUDE_USAGE_PROGRESS_OTHERS_HOURS` tune it. `docs/progress-demo.gif`
+  gains a frame showing it on a light and a dark terminal.
+- **A star, asked once** (`bin/gauge-star.py`, `/gauge-star`). If the
+  machine already shows a GitHub account (the GitHub CLI's `hosts.yml`, a
+  GitHub entry in git's config, a github.com keychain item's presence, or
+  `gh auth status`), the gauge asks once: "If the gauge is useful, a star
+  helps other people find it. Star rajanshxrma/claude-quota-gauge now?
+  [y/N]". It asks at the end of `install.sh` in a terminal, in the session
+  after an auto-update (the session is asked to put the question in a
+  sentence), or on `/gauge-star`; never from the status line, never without
+  someone to answer. It never stars without a yes, records that it asked
+  whatever the answer, never asks again, and never asks an account that
+  already starred it. 12 tests (`tests/test_star_ask.py`), on a real
+  pseudo-terminal, with `gh` and `security` stubbed.
+
+### Changed
+- The README's version badge said 0.22.1; it reads the release again.
+
 ## [0.26.0] - 2026-10-13
 
 ### Changed

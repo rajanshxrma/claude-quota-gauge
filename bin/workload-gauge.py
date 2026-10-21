@@ -77,6 +77,7 @@ LOCK_PATH = os.path.join(_DIR, ".workload-gauge-writer.lock")
 WRITE_EVERY = 3.0     # writer re-samples this often
 STALE_AFTER = 12.0    # cache older than this => show ⚠, don't trust the number
 IDLE_EXIT = 90.0      # writer self-exits after this long with no render
+POWER_POLL = 1.0      # the writer reads the power source this often (0.27.0)
 
 
 def _run(cmd, timeout=6):
@@ -441,9 +442,12 @@ def render(s):
 
 
 # ---- cache read/write + writer lifecycle -----------------------------------
-def write_cache(s):
-    s = dict(s, ts=time.time())
-    tmp = CACHE_PATH + ".tmp"
+def write_cache(s, ts=None):
+    """`ts` is when the expensive sample was taken: a rewrite that only
+    carries a new power state keeps the sample's own time, so the stale
+    mark still means what it says."""
+    s = dict(s, ts=time.time() if ts is None else ts)
+    tmp = CACHE_PATH + ".tmp"  # one writer process, its two threads take turns
     with open(tmp, "w") as f:
         json.dump(s, f)
     os.replace(tmp, CACHE_PATH)  # atomic; a reader never sees a half-written file
@@ -460,18 +464,43 @@ def read_cache():
 
 
 def touch_keepalive():
+    """Marks a render by the keepalive's modification time. Its contents are
+    left alone on purpose: a writer from before 0.27.0 reads the time written
+    inside the file, so once every render runs this version it sees no new
+    render, leaves within IDLE_EXIT, and the next render starts this
+    version's writer in its place."""
     try:
-        with open(KEEPALIVE, "w") as f:
-            f.write(str(time.time()))
+        with open(KEEPALIVE, "a"):
+            pass
+        os.utime(KEEPALIVE, None)
     except Exception:
         pass
 
 
 def keepalive_age():
+    """Seconds since a render last touched the keepalive, from the file's
+    modification time. (Before 0.27.0 the time was written into the file and
+    read back; a read landing between a render's truncate and its write found
+    the file empty, and the writer took that as no render for ages and quit.)"""
     try:
-        return time.time() - float(open(KEEPALIVE).read().strip())
-    except Exception:
+        return max(0.0, time.time() - os.stat(KEEPALIVE).st_mtime)
+    except OSError:
         return 1e9
+
+
+def battery_key(battery):
+    """What a power-state change is: the source, the state, the level. The
+    time-left estimate moves on its own and rides along with the next write."""
+    if not battery:
+        return None
+    return (battery.get("state"), battery.get("on_ac"), battery.get("pct"))
+
+
+def _script_mtime():
+    try:
+        return os.stat(os.path.abspath(__file__)).st_mtime
+    except OSError:
+        return None
 
 
 def ensure_writer():
@@ -493,24 +522,88 @@ def ensure_writer():
         pass
 
 
-def watch_cache_loop():
+def watch_cache_loop(poll=None, max_seconds=None):
     """The background writer. Holds the lock for its whole life so only one runs,
     refreshes the cache every WRITE_EVERY, and exits once no render has touched
-    the keepalive for IDLE_EXIT seconds."""
+    the keepalive for IDLE_EXIT seconds.
+
+    The power source is watched apart from the rest (0.27.0). A thread reads
+    `pmset -g batt` every POWER_POLL seconds (it answers in milliseconds) and,
+    the moment the state, the source or the level differs from what the cache
+    holds, rewrites the cache with the new battery and the last sample's other
+    numbers, so plugging in or unplugging shows on the next redraw instead of
+    after the next full sample (up to 15 seconds before). The expensive
+    samplers keep their own cadence, and a redraw still only reads the cache.
+
+    The writer also leaves when its own file changes (an update was
+    installed), so the next redraw starts one running the new code instead of
+    the old one carrying on for as long as a session stays open."""
     import fcntl
+    import threading
+    poll = POWER_POLL if poll is None else poll
     f = open(LOCK_PATH, "w")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except (IOError, OSError):
         return  # lost the race to another writer
     touch_keepalive()  # the spawner is about to render; count that as activity
+    born, own_mtime = time.time(), _script_mtime()
+    guard, stop = threading.Lock(), threading.Event()
+    held = {"reading": None, "battery": None, "polled": False}
+
+    def read_power():
+        try:
+            return battery_status() if battery_enabled() else None
+        except Exception:
+            return held["battery"]
+
+    def watch_power():
+        while not stop.wait(poll):
+            battery = read_power()
+            with guard:
+                changed = battery_key(battery) != battery_key(held["battery"])
+                held["battery"], held["polled"] = battery, True
+                if changed and held["reading"] is not None:
+                    # the sample's age is judged against the longer of the
+                    # two cadences until the next sample lands
+                    every = max(float(held["reading"].get("every") or WRITE_EVERY),
+                                battery_interval(battery))
+                    try:
+                        write_cache(dict(held["reading"], battery=battery, every=every),
+                                    ts=held["reading"].get("ts"))
+                    except Exception:
+                        pass
+
+    watcher = threading.Thread(target=watch_power, name="power", daemon=True)
+    watcher.start()
     try:
         while keepalive_age() < IDLE_EXIT:
-            reading = sample()  # sample() itself costs ~1s
-            every = battery_interval(reading.get("battery"))
-            write_cache(dict(reading, every=every))
-            time.sleep(every)
+            if max_seconds is not None and time.time() - born > max_seconds:
+                break
+            reading = sample()  # costs a few seconds: top, iostat and netstat each wait
+            with guard:
+                if held["polled"]:  # the watcher's reading is the newer one
+                    reading["battery"] = held["battery"]
+                else:
+                    held["battery"] = reading.get("battery")
+                every = battery_interval(reading.get("battery"))
+                reading = dict(reading, every=every, ts=time.time())
+                held["reading"] = reading
+                write_cache(reading, ts=reading["ts"])
+            # Sleep in short slices: the cadence follows a power change at
+            # once, and an idle or replaced writer leaves within a second.
+            slept = 0.0
+            while slept < every:
+                time.sleep(min(poll, every - slept))
+                slept += poll
+                with guard:
+                    every = battery_interval(held["battery"])
+                if keepalive_age() >= IDLE_EXIT or _script_mtime() != own_mtime:
+                    break
+            if _script_mtime() != own_mtime:
+                break
     finally:
+        stop.set()
         fcntl.flock(f, fcntl.LOCK_UN)
         f.close()
 

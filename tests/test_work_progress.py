@@ -269,14 +269,16 @@ class SessionIsolationTest(ProgressHome):
         r = self.wp("segment", session=None)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
-    def test_a_file_carrying_another_sessions_id_draws_nothing(self):
+    def test_a_file_carrying_another_sessions_id_draws_no_bar(self):
         self.four_steps({})
         with open(self.state_path("s1")) as f:
             state = json.load(f)
         state["session"] = "someone-else"
         with open(self.state_path("s1"), "w") as f:
             json.dump(state, f)
-        self.assertEqual(self.segment(), "")
+        line = self.plain()  # 0.27.0: says it can't read the bar, draws none of it
+        self.assertNotIn("release 2.4", line)
+        self.assertTrue(line.startswith("progress: "), line)
 
     def test_a_session_id_cannot_point_outside_the_state_directory(self):
         self.wp("set", "x", session="../../escape")
@@ -284,10 +286,12 @@ class SessionIsolationTest(ProgressHome):
                    for name in names if "escape" in name]
         self.assertEqual(written, [self.state_path("escape")])
 
-    def test_set_prunes_bars_untouched_for_a_week(self):
-        self.four_steps({}, session="old")
-        week_ago = self.now - 8 * 86400
-        os.utime(self.state_path("old"), (week_ago, week_ago))
+    def test_set_prunes_bars_of_sessions_that_have_ended(self):
+        # No registry of running Claude Code processes in this HOME, so a
+        # session counts as ended after a day untouched (0.27.0; was a week).
+        self.four_steps({}, session="old", ago_started=27 * 3600, ago_updated=26 * 3600)
+        day_ago = self.now - 26 * 3600
+        os.utime(self.state_path("old"), (day_ago, day_ago))
         self.four_steps({}, session="recent")
         self.wp("set", "new", session="s1")
         self.assertFalse(os.path.exists(self.state_path("old")))
@@ -301,12 +305,15 @@ class CorruptStateTest(ProgressHome):
            b'{"label": "x", "total": 3}',
            b'{"label": "' + b"x" * 70000 + b'", "started_at": 1}']
 
-    def test_an_unreadable_file_renders_nothing_and_breaks_nothing(self):
+    def test_an_unreadable_file_says_so_and_breaks_nothing(self):
+        # 0.27.0: the row says why there is no bar instead of vanishing.
         for raw in self.BAD:
             with open(self.state_path(), "wb") as f:
                 f.write(raw)
-            r = self.wp("segment")
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), raw[:40])
+            r = self.wp("segment", env={"NO_COLOR": "1"})
+            self.assertEqual((r.returncode, r.stderr), (0, ""), raw[:40])
+            self.assertEqual(r.stdout, "progress: this session's bar can't be read; "
+                                       "/progress sets it again", raw[:40])
             view = self.status()
             self.assertEqual((view["exists"], view["readable"]), (True, False))
             r = self.wp("step")
@@ -482,20 +489,27 @@ class StatuslineRowTest(ProgressHome):
         self.assertEqual(len(self.render()), 2)
         self.wp("set", "release 2.4", "--steps", "build,ship", session="other",
                 script=os.path.join(self.app, "work-progress.py"))
-        self.assertEqual(len(self.render()), 2)
-        self.wp("set", "release 2.4", "--steps", "build,ship",
-                script=os.path.join(self.app, "work-progress.py"))
+        # another session's bar shows only as the compact row (0.27.0)
         lines = self.render()
         self.assertEqual(len(lines), 3)
-        self.assertIn("release 2.4", lines[2])
+        self.assertIn("other sessions", lines[2])
+        self.assertNotIn("▸", lines[2])
+        self.wp("set", "mine", "--steps", "build,ship",
+                script=os.path.join(self.app, "work-progress.py"))
+        lines = self.render()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("mine", lines[2])
         self.assertIn("0/2 ▸ build", lines[2])
+        self.assertIn("other sessions", lines[3])
+        self.assertIn("release 2.4", lines[3])
 
     def test_a_corrupt_bar_leaves_the_other_lines_alone(self):
         with open(self.state_path(), "w") as f:
             f.write("{broken")
         lines = self.render()
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)  # the third says why there's no bar (0.27.0)
         self.assertIn("quota line", lines[0])
+        self.assertIn("progress: this session's bar can't be read", lines[2])
 
 
 class PaletteTest(ProgressHome):

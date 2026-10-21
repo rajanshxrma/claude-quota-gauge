@@ -38,8 +38,9 @@ chmod +x "$SCRIPTS_DIR"/*.py
 cp "$SCRIPT_DIR"/commands/pending.md "$COMMANDS_DIR/"
 cp "$SCRIPT_DIR"/commands/gauge-calibrate.md "$COMMANDS_DIR/"
 cp "$SCRIPT_DIR"/commands/progress.md "$COMMANDS_DIR/"
+cp "$SCRIPT_DIR"/commands/gauge-star.md "$COMMANDS_DIR/"
 echo "  copied scripts to $SCRIPTS_DIR"
-echo "  copied /pending, /gauge-calibrate and /progress to $COMMANDS_DIR"
+echo "  copied /pending, /gauge-calibrate, /progress and /gauge-star to $COMMANDS_DIR"
 
 # Records the installed version so update-check-session-hook.py has something
 # to compare the latest upstream VERSION against. Re-running install.sh after
@@ -314,3 +315,8 @@ echo ""
 echo "  All optional config lives in one place: $ENV_PATH"
 echo "  Full details on every feature: README.md"
 echo "======================================================================"
+
+# The star ask (0.27.0): once per machine, only in a terminal, only when this
+# machine already shows a GitHub account, never starring without a yes. It
+# stays silent otherwise and never fails the install.
+python3 "$SCRIPTS_DIR/gauge-star.py" ask || true

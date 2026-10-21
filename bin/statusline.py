@@ -65,8 +65,14 @@ older than 20 seconds -- see scan_totals() in usage_common.py. Before that,
 the scan ran inside every redraw and hit its 5 second limit, so the status
 line took over 5 seconds to draw and Claude Code cancelled most redraws.
 
-If any piece errors, its line/segment is simply omitted rather than breaking
-the whole statusline.
+Bars across sessions (0.27.0): under this session's own progress row, a
+compact row lists the bars OTHER live sessions have up (name, percent, time
+left; newest first, at most three), so a long task running in another
+terminal is in view from every session. A bar that exists but can't be
+drawn now says so ("progress: ...") instead of the row silently missing.
+
+If any other piece errors, its line/segment is simply omitted rather than
+breaking the whole statusline.
 """
 import json
 import os
@@ -92,6 +98,18 @@ from usage_common import (  # noqa: E402
     ultracode_state,
     work_progress_line,
 )
+
+try:  # 0.27.0; a half-applied update must not take the whole status line down
+    from usage_common import work_progress_rows  # noqa: E402
+except ImportError:
+    work_progress_rows = None
+
+# A terminal or locale that can't encode a character in a label must not
+# lose the status line to a UnicodeEncodeError on the final write.
+try:
+    sys.stdout.reconfigure(errors="replace")
+except Exception:
+    pass
 
 load_env_file()  # the uc cost knobs live in the env file; subprocesses load it themselves
 
@@ -194,13 +212,20 @@ resume = f"\033[2m↳ claude --resume {session_id}\033[0m" if session_id else ""
 if seg or resume:
     lines.append(right_align(seg, resume))
 
-# Work progress bar: its own last line, only while this session has one set.
+# Work progress bar: its own line while this session has one set, then a
+# compact row of the bars other live sessions have up (0.27.0). The parent
+# process is Claude Code itself, which lets a bar follow its process when
+# the session id changes under it.
 try:
-    progress = work_progress_line(session_id, datetime.now(timezone.utc), transcript_path)
-except Exception:
-    progress = ""
-if progress:
-    lines.append(progress)
+    if work_progress_rows is not None:
+        lines.extend(work_progress_rows(session_id, datetime.now(timezone.utc), transcript_path,
+                                        claude_pid=os.getppid()))
+    else:
+        progress = work_progress_line(session_id, datetime.now(timezone.utc), transcript_path)
+        if progress:
+            lines.append(progress)
+except Exception as e:
+    lines.append(f"progress: couldn't draw the bar ({type(e).__name__})")
 
 # Hands off the Mac (0.25.0): its own row, first, while a job holds the
 # pointer or keyboard; nothing when no flag is up or its owner is gone.

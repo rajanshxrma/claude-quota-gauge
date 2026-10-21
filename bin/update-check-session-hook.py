@@ -181,7 +181,20 @@ def main():
             f"future updates apply automatically again."
         )
 
+    context += _star_offer()
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+
+
+def _star_offer():
+    """The star ask (0.27.0), once per machine: a line asking the session to
+    put the question to the person, from gauge-star.py (local signals only,
+    recorded so it is never offered twice). Empty on anything unexpected."""
+    try:
+        out = subprocess.run([sys.executable, os.path.join(SCRIPTS, "gauge-star.py"), "offer"],
+                             capture_output=True, text=True, timeout=3).stdout.strip()
+        return f" {out}" if out else ""
+    except Exception:
+        return ""
 
 
 if __name__ == "__main__":

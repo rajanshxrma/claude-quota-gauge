@@ -506,25 +506,33 @@ class LiveRowTest(Home):
         self.assertNotRegex(row, r"\d\ds")
 
     def test_the_switch_off_is_the_0_22_1_row_byte_for_byte(self):
+        # 0.27.0: a recorded row that was wider than its terminal (0.22.1
+        # never shrank the label, the step name or the bar, so it wrapped)
+        # is the one exception; for those the row must now fit instead.
         with open(FIXTURE, encoding="utf-8") as f:
             fixture = json.load(f)
         body = (
             "import json, os\n"
             f"fx = json.load(open({FIXTURE!r}, encoding='utf-8'))\n"
-            "bad = []\n"
+            "bad, overflowed = [], set()\n"
             "for c in fx['cases']:\n"
             "    if c['appearance']: os.environ['CLAUDE_USAGE_PROGRESS_APPEARANCE'] = c['appearance']\n"
             "    else: os.environ.pop('CLAUDE_USAGE_PROGRESS_APPEARANCE', None)\n"
             "    for pulse in (None, '◐'):\n"
             "        row = u.fmt_work_progress(fx['views'][c['view']], width=c['width'], color=c['color'],\n"
             "                                  ascii_only=c['ascii'], columns=c['columns'], pulse=pulse)\n"
-            "        if row != c['row']: bad.append((c, row))\n"
-            "print(json.dumps({'n': len(fx['cases']), 'bad': bad[:3]}))\n")
+            "        budget = c['columns'] - u.RIGHT_ALIGN_MARGIN if c['columns'] else None\n"
+            "        if budget is not None and u._wp_width(c['row']) > budget:\n"
+            "            overflowed.add(id(c))\n"
+            "            if u._wp_width(row) > budget: bad.append((c, row))\n"
+            "        elif row != c['row']: bad.append((c, row))\n"
+            "print(json.dumps({'n': len(fx['cases']), 'bad': bad[:3], 'overflowed': len(overflowed)}))\n")
         out = json.loads(self.py(body, {"CLAUDE_USAGE_PROGRESS_LIVE": "0",
                                         "CLAUDE_USAGE_PROGRESS_WIDTH": ""}))
         self.assertEqual(out["n"], len(fixture["cases"]))
         self.assertGreater(out["n"], 100)
         self.assertEqual(out["bad"], [])
+        self.assertLess(out["overflowed"], out["n"] // 4)  # the rest still match byte for byte
 
     def test_the_switch_off_draws_the_whole_statusline_row_as_0_22_1(self):
         self.write_state(["a", "b", "c", "d"], {"a": 600}, started_ago=1800, eta_in=3600, note="n")

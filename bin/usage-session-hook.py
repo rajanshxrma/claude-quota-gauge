@@ -65,6 +65,14 @@ def main():
     now = datetime.now(timezone.utc)
     payload = read_payload()
 
+    # Clear away the progress bars of sessions that have ended (0.27.0), so
+    # they never pile up for anyone who never runs work-progress.py itself.
+    try:
+        from usage_common import work_progress_prune
+        work_progress_prune(now.timestamp())
+    except Exception:
+        pass
+
     if not os.path.exists(CACHE_PATH):
         context = (
             "Claude usage data isn't cached yet. It's written by the statusline "

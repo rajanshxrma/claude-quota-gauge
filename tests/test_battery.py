@@ -173,5 +173,84 @@ class TheSamplerEasesOnBattery(unittest.TestCase):
         self.assertGreater(stale_after, slowest + 2)  # a sample takes about a second
 
 
+class APowerChangeShowsAtOnce(unittest.TestCase):
+    """0.27.0: the writer watches the power source every second apart from
+    its slow samplers, so plugging in or unplugging reaches the cache in
+    about a second instead of after the next full sample (measured on the
+    owner's Mac with 0.26.0: 9.1 s on average, 16.8 s at worst)."""
+
+    def setUp(self):
+        import tempfile
+        import threading
+        self.threading = threading
+        self._tmp = tempfile.TemporaryDirectory()
+        self.wg = load()
+        d = self._tmp.name
+        self.wg.CACHE_PATH = os.path.join(d, "cache.json")
+        self.wg.KEEPALIVE = os.path.join(d, "keepalive")
+        self.wg.LOCK_PATH = os.path.join(d, "lock")
+        self.power = {"pct": 17, "state": "discharging", "minutes": 23, "on_ac": False}
+        self.samples = 0
+        self.version = 1
+
+        def slow_sample():
+            import time
+            self.samples += 1
+            time.sleep(2.5)  # the real samplers wait on top, iostat and netstat
+            return {"class": "idle", "battery": dict(self.power)}
+
+        self.wg.sample = slow_sample
+        self.wg.battery_status = lambda text=None: dict(self.power)
+        self.wg._script_mtime = lambda: self.version
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def cache(self):
+        import json
+        try:
+            with open(self.wg.CACHE_PATH) as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def wait_for(self, check, limit):
+        import time
+        start = time.time()
+        while time.time() - start < limit:
+            if check():
+                return time.time() - start
+            time.sleep(0.02)
+        return None
+
+    def test_plugging_in_and_out_reaches_the_cache_within_a_second(self):
+        writer = self.threading.Thread(target=self.wg.watch_cache_loop, kwargs={"poll": 0.25})
+        writer.start()
+        try:
+            self.assertIsNotNone(self.wait_for(lambda: self.cache() is not None, 10))
+            first = self.cache()
+            for state, on_ac in (("charging", True), ("discharging", False), ("full", True)):
+                self.power = dict(self.power, state=state, on_ac=on_ac)
+                took = self.wait_for(lambda: (self.cache() or {}).get("battery", {}).get("state") == state, 5)
+                self.assertIsNotNone(took, state)
+                self.assertLess(took, 1.0, state)
+            # the slow samplers kept their own pace, and the sample's time
+            # was not passed off as fresh by a power-only rewrite
+            self.assertLessEqual(self.samples, 3)
+            self.assertGreaterEqual(self.cache()["ts"], first["ts"])
+        finally:
+            self.version = 2  # "an update was installed": the writer leaves
+            writer.join(timeout=10)
+        self.assertFalse(writer.is_alive(), "the writer leaves once its own file changes")
+
+    def test_a_keepalive_caught_mid_write_is_not_an_idle_session(self):
+        # 0.26.0 read a time written inside the file; an empty file (a render
+        # between truncating and writing it) read as idle for ages.
+        open(self.wg.KEEPALIVE, "w").close()
+        self.assertLess(self.wg.keepalive_age(), 5)
+        self.wg.touch_keepalive()
+        self.assertLess(self.wg.keepalive_age(), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

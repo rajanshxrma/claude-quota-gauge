@@ -1967,6 +1967,15 @@ def work_progress_normalize(raw, session_id=None):
     if isinstance(eta_done, bool) or not isinstance(eta_done, int):
         eta_done = None
     label, note = raw.get("label"), raw.get("note")
+    # 0.27.0: the Claude Code process that set the bar (so a session whose id
+    # changes under the same process keeps it) and the session's transcript
+    # (so another session can tell whether this one is still working).
+    claude_pid = raw.get("claude_pid")
+    if isinstance(claude_pid, bool) or not isinstance(claude_pid, int) or claude_pid <= 0:
+        claude_pid = None
+    transcript = raw.get("transcript")
+    if not isinstance(transcript, str) or not transcript.endswith(".jsonl"):
+        transcript = None
     return {
         "session": owner or session_id or "",
         "label": label if isinstance(label, str) else "",
@@ -1975,7 +1984,7 @@ def work_progress_normalize(raw, session_id=None):
         "measured": measured, "started_at": started, "updated_at": updated,
         "last_done_at": last_done, "finished_at": finished_at,
         "eta_at": _wp_time(raw.get("eta_at")), "eta_done": eta_done,
-        "quiet_min": quiet_min,
+        "quiet_min": quiet_min, "claude_pid": claude_pid, "transcript": transcript,
     }
 
 
@@ -1996,7 +2005,7 @@ def work_progress_load(session_id):
         return None
 
 
-def work_progress_view(state, now):
+def work_progress_view(state, now, active=False):
     """Everything the bar shows, worked out in one place for the status
     line, `status` and `status --json`, so the three never disagree.
 
@@ -2009,7 +2018,13 @@ def work_progress_view(state, now):
     estimate and ends as the pace -- and a restated estimate starts at
     full weight again, since it already knows the pace up to that point.
     A stated time that has already passed is dropped rather than averaged
-    in as zero, and nothing here ever goes negative."""
+    in as zero, and nothing here ever goes negative.
+
+    `active` (0.27.0): the session's transcript was written within the
+    last CLAUDE_USAGE_PROGRESS_OTHERS_HOURS. A bar untouched for 8 hours
+    hides only when its session has gone quiet too; while the session is
+    still working it stays up with its amber quiet mark, which says more
+    than a bar that silently disappears."""
     now_ts = now.timestamp()
     total, done, measured = state["total"], state["done"], state["measured"]
     started, updated = state["started_at"], state["updated_at"]
@@ -2044,7 +2059,7 @@ def work_progress_view(state, now):
         quiet_min = _env_float("CLAUDE_USAGE_PROGRESS_QUIET_MIN", 20)
     quiet_after = max(0.0, quiet_min) * 60
     hidden = None
-    if since_update > _env_float("CLAUDE_USAGE_PROGRESS_STALE_HOURS", 8) * 3600:
+    if since_update > _env_float("CLAUDE_USAGE_PROGRESS_STALE_HOURS", 8) * 3600 and not active:
         hidden = "stale"
     elif finished and now_ts - (state["finished_at"] or updated) > \
             _env_float("CLAUDE_USAGE_PROGRESS_DONE_MIN", 30) * 60:
@@ -2153,11 +2168,67 @@ def fmt_span_approx(seconds):
     return fmt_span(max(step, int(round(mins / step)) * step) * 60)
 
 
+_WP_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f]")
+_WP_ESCAPE_RE = re.compile("\x1b\\[[0-?]*[ -/]*[@-~]")
+
+
+def _wp_char_width(ch):
+    """Terminal columns one character takes: 2 for wide East Asian
+    characters and most emoji, 0 for combining marks, else 1."""
+    if ch.isascii():
+        return 1
+    import unicodedata
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _wp_width(text):
+    """Columns a row takes on screen, colour codes left out (0.27.0:
+    visible_len() counts characters, so a label in Japanese or with an
+    emoji in it measured half its real width and the row wrapped)."""
+    plain = _ANSI_RE.sub("", text)
+    if plain.isascii():
+        return len(plain)
+    return sum(_wp_char_width(ch) for ch in plain)
+
+
 def _wp_trim(text, limit, ellipsis):
-    text = " ".join(str(text or "").split())
-    if len(text) <= limit:
+    """`text` on one line, without control characters (a newline or an
+    escape code in a label, note or step name would break the row), cut to
+    `limit` columns with `ellipsis` when longer."""
+    text = " ".join(_WP_CONTROL_RE.sub(" ", _WP_ESCAPE_RE.sub("", str(text or ""))).split())
+    if limit <= 0:
+        return ""
+    if _wp_width(text) <= limit:
         return text
-    return text[: max(1, limit - len(ellipsis))].rstrip() + ellipsis
+    room, out, used = max(1, limit - len(ellipsis)), [], 0
+    for ch in text:
+        w = _wp_char_width(ch)
+        if used + w > room:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out).rstrip() + ellipsis
+
+
+def _wp_cut(line, budget, ellipsis):
+    """The last resort for a row still wider than `budget`: cut it at the
+    budget, keeping its colour codes whole, so it never wraps."""
+    if budget is None or _wp_width(line) <= budget:
+        return line
+    out, used, room = [], 0, max(0, budget - len(ellipsis))
+    for m in re.finditer("\033\\[[0-9;]*m|.", line, re.S):
+        token = m.group(0)
+        if token.startswith("\033"):
+            out.append(token)
+            continue
+        w = _wp_char_width(token)
+        if used + w > room:
+            break
+        out.append(token)
+        used += w
+    return "".join(out) + ellipsis + ("\033[0m" if "\033" in line else "")
 
 
 def work_progress_left_text(view):
@@ -2248,7 +2319,10 @@ def fmt_work_progress(view, width=None, color=True, ascii_only=False, columns=No
     yellow '⚠ quiet 25m' while nothing has updated it past the quiet
     threshold. Sized to the terminal (`columns`, default the live width)
     so it never wraps: the note is trimmed first, then the clock's seconds
-    go, then the note is dropped, then the elapsed time goes.
+    go, then the note is dropped, then the elapsed time goes. Past that
+    (0.27.0) the label, the step name and the bar itself shrink in turn,
+    and a row still too wide is cut at the edge rather than wrapped. Widths
+    are measured in terminal columns, so wide characters count double.
 
     Live (see work_progress_live()): the clock counts seconds, the fill
     creeps in a second texture of the same hue through the running step
@@ -2268,38 +2342,40 @@ def fmt_work_progress(view, width=None, color=True, ascii_only=False, columns=No
     hue, detail, empty, label_code = work_progress_palette(work_progress_appearance())
     raw_sep, ell = (" | ", "...") if ascii_only else (" · ", "…")
     sep = paint(detail, raw_sep)
-    cells = _wp_bar_cells(width, columns)
+    full_cells = _wp_bar_cells(width, columns)
     frac = view["done"] / view["total"]
     fill = "32" if view["finished"] else hue
     creep = 0.0
     if live and not view["finished"]:
         creep = min(WP_CREEP_CAP, max(0.0, float(view.get("creep") or 0.0)))
-    creep_end = (view["done"] + creep) / view["total"] * cells
-    if ascii_only:
-        filled = int(frac * cells + 1e-9)
-        crept = max(0, int(creep_end + 1e-9) - filled) if creep else 0
-        bar = (paint(detail, "[") + paint(fill, "#" * filled)
-               + (paint(fill, _WP_CREEP_GLYPH[1] * crept) if crept else "")
-               + paint(empty, "-" * (cells - filled - crept)) + paint(detail, "]"))
-    else:
+    budget = columns - RIGHT_ALIGN_MARGIN if columns else None
+
+    def draw_bar(cells):
+        creep_end = (view["done"] + creep) / view["total"] * cells
+        if ascii_only:
+            filled = int(frac * cells + 1e-9)
+            crept = max(0, int(creep_end + 1e-9) - filled) if creep else 0
+            return (paint(detail, "[") + paint(fill, "#" * filled)
+                    + (paint(fill, _WP_CREEP_GLYPH[1] * crept) if crept else "")
+                    + paint(empty, "-" * (cells - filled - crept)) + paint(detail, "]"))
         full, part = divmod(int(frac * cells * 8 + 1e-9), 8)
         head = "█" * full + (_WP_EIGHTHS[part - 1] if part else "")
         crept = max(0, int(creep_end + 1e-9) - len(head)) if creep else 0
-        bar = (paint(fill, head)
-               + (paint(fill, _WP_CREEP_GLYPH[0] * crept) if crept else "")
-               + paint(empty, "░" * (cells - len(head) - crept)))
-    first = f"{bar} {paint(hue, str(view['percent']) + '%')}"
-    label = _wp_trim(view["label"], 40, ell)
-    if label:
-        first = f"{paint(label_code, label)} {first}"
-    count = f"{view['done']}/{view['total']}"
-    if view["current_step"]:
-        count += f" {'>' if ascii_only else '▸'} {_wp_trim(view['current_step'], 30, ell)}"
-        if live and pulse and not view["finished"]:
-            count += f" {pulse}"
-    budget = columns - RIGHT_ALIGN_MARGIN if columns else None
+        return (paint(fill, head)
+                + (paint(fill, _WP_CREEP_GLYPH[0] * crept) if crept else "")
+                + paint(empty, "░" * (cells - len(head) - crept)))
 
-    def build(clock):
+    def build(clock, label_limit=40, step_limit=30, cells=full_cells):
+        first = f"{draw_bar(cells)} {paint(hue, str(view['percent']) + '%')}"
+        label = _wp_trim(view["label"], label_limit, ell)
+        if label:
+            first = f"{paint(label_code, label)} {first}"
+        count = f"{view['done']}/{view['total']}"
+        step = _wp_trim(view["current_step"], step_limit, ell) if view["current_step"] else ""
+        if step:
+            count += f" {'>' if ascii_only else '▸'} {step}"
+        if view["current_step"] and live and pulse and not view["finished"]:
+            count += f" {pulse}"
         pieces, elapsed = [first, paint(hue, count)], None
         if view["finished"]:
             check = "" if ascii_only else "✓ "
@@ -2314,13 +2390,13 @@ def fmt_work_progress(view, width=None, color=True, ascii_only=False, columns=No
                 mark = "! " if ascii_only else "⚠ "
                 pieces.append(paint("33", f"{mark}quiet {fmt_span(view['quiet_s'])}"))
         kept_elapsed = True
-        if budget and elapsed and visible_len(sep.join(pieces)) > budget:
+        if budget and elapsed and _wp_width(sep.join(pieces)) > budget:
             pieces.remove(elapsed)
             kept_elapsed = False
         line = sep.join(pieces)
         kept_note = not view["note"]
         if view["note"]:
-            room = min(80, budget - visible_len(line) - len(raw_sep)) if budget else 80
+            room = min(80, budget - _wp_width(line) - len(raw_sep)) if budget else 80
             if room >= 8:
                 line += sep + paint(detail, _wp_trim(view["note"], room, ell))
                 kept_note = True
@@ -2330,7 +2406,17 @@ def fmt_work_progress(view, width=None, color=True, ascii_only=False, columns=No
         line, whole = build(fmt_span_clock)
         if whole:
             return line
-    return build(fmt_span)[0]
+    line = build(fmt_span)[0]
+    if budget is None or _wp_width(line) <= budget:
+        return line
+    # Still too wide for the terminal: shrink the parts that carry the
+    # least, one at a time, before cutting the row at the edge.
+    for label_limit, step_limit, cells in ((24, 18, full_cells), (16, 12, min(full_cells, 8)),
+                                           (10, 8, 6), (6, 0, 4), (0, 0, 4)):
+        line = build(fmt_span, label_limit, step_limit, min(cells, full_cells))[0]
+        if _wp_width(line) <= budget:
+            return line
+    return _wp_cut(line, budget, ell)
 
 
 def _wp_recent(path, since):
@@ -2415,31 +2501,307 @@ def work_progress_pulse(session_id, transcript_path, now_ts, ascii_only=False):
         return still
 
 
-def work_progress_line(session_id, now, transcript_path=None):
-    """statusline.py's progress row for this session, or "" -- no bar set
-    (costs one os.path.exists() and nothing more), a hidden bar, or any
-    error at all, since a render must never break on this file.
-    `transcript_path` (from the status line's payload) lets the pulse see
-    the session's own writes; without it only the tasks folder is seen."""
-    path = work_progress_path(session_id)
-    if not path or not os.path.exists(path):
-        return ""
+# --- Bars across sessions (0.27.0) --------------------------------------------
+# Claude Code keeps a small registry of its running processes,
+# ~/.claude/sessions/<pid>.json, each naming the session that process holds
+# now. The gauge only reads it: to know which sessions are still running (so
+# their bars are never cleaned up from under them), to find the session a
+# plain shell belongs to, and to keep a bar with its process when the
+# process's session id changes. Older Claude Code has no registry; every use
+# below falls back to the bar's own times.
+
+CLAUDE_SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+WP_REASON_PREFIX = "progress:"
+
+
+def claude_sessions():
+    """{pid: session id} for the Claude Code processes running now, or None
+    when this Claude Code keeps no registry."""
     try:
-        state = work_progress_load(session_id)
-        if not state:
-            return ""
-        view = work_progress_view(state, now)
-        if not view["visible"]:
-            return ""
+        names = os.listdir(CLAUDE_SESSIONS_DIR)
+    except OSError:
+        return None
+    out = {}
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            pid = int(name[:-5])
+        except ValueError:
+            continue
+        if not _hands_off_pid_alive(pid):
+            continue
+        try:
+            with open(os.path.join(CLAUDE_SESSIONS_DIR, name), encoding="utf-8") as f:
+                sid = json.load(f).get("sessionId")
+        except Exception:
+            continue
+        if isinstance(sid, str) and sid:
+            out[pid] = sid
+    return out
+
+
+def claude_session_of_pid(pid):
+    """The session id Claude Code's registry gives process `pid`, or None."""
+    try:
+        with open(os.path.join(CLAUDE_SESSIONS_DIR, f"{int(pid)}.json"), encoding="utf-8") as f:
+            sid = json.load(f).get("sessionId")
+        return sid if isinstance(sid, str) and sid else None
+    except Exception:
+        return None
+
+
+def _wp_bar_files():
+    import glob
+    return glob.glob(os.path.join(WORK_PROGRESS_DIR, "work-progress-*.json"))
+
+
+def _wp_read_raw(path):
+    """A bar file's parsed JSON, or None (missing, too big, unparseable)."""
+    try:
+        if os.path.getsize(path) > _WP_MAX_BYTES:
+            return None
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def _wp_mtime(path):
+    try:
+        return os.stat(path).st_mtime if path else None
+    except OSError:
+        return None
+
+
+def _wp_window_s():
+    return max(0.0, _env_float("CLAUDE_USAGE_PROGRESS_OTHERS_HOURS", 2)) * 3600
+
+
+def work_progress_alias_path(session_id, claude_pid):
+    """A bar the same Claude Code process set under another session id, for
+    when the id a session runs under changes while its process stays (a
+    cleared or resumed conversation): the most recently updated one, or
+    None. Read only when this session has no bar of its own, and only when
+    the registry confirms `claude_pid` is the Claude Code process holding
+    `session_id` now."""
+    if not claude_pid or claude_session_of_pid(claude_pid) != session_id:
+        return None
+    best, best_t = None, None
+    for path in _wp_bar_files():
+        raw = _wp_read_raw(path)
+        if not raw or raw.get("claude_pid") != claude_pid or raw.get("session") == session_id:
+            continue
+        t = _wp_time(raw.get("updated_at")) or 0
+        if best_t is None or t > best_t:
+            best, best_t = path, t
+    return best
+
+
+def _wp_reason_row(text, color=True, ascii_only=False):
+    """What the row says instead of the bar when it cannot draw it, so a
+    problem is seen rather than the row silently missing."""
+    hue = work_progress_palette(work_progress_appearance())[0]
+    row = f"{WP_REASON_PREFIX} {text}"
+    if ascii_only:
+        row = row.encode("ascii", "replace").decode("ascii")
+    return f"\033[{hue}m{row}\033[0m" if color and hue else row
+
+
+def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
+    """(row, path) for this session's bar: its own file, else a bar its
+    Claude Code process set under an earlier id. The row is "" when there
+    is no bar or it is meant to be hidden (finished a while ago, or
+    untouched for hours in a session gone quiet), and a short
+    "progress: ..." when there is a bar it cannot draw."""
+    color, ascii_only = not work_progress_no_color(), False
+    path = work_progress_path(session_id)
+    owner = session_id
+    if not path or not os.path.exists(path):
+        alias = work_progress_alias_path(session_id, claude_pid)
+        if not alias:
+            return "", None
+        path, owner = alias, (_wp_read_raw(alias) or {}).get("session") or session_id
+    try:
         ascii_only = work_progress_ascii_default()
+        raw = _wp_read_raw(path)
+        state = work_progress_normalize(raw, owner) if raw is not None else None
+        if not state:
+            if not os.path.exists(path):  # cleared between the two reads
+                return "", None
+            return _wp_reason_row("this session's bar can't be read; /progress sets it again",
+                                  color, ascii_only), path
+        now_ts = now.timestamp()
+        transcript = transcript_path or state.get("transcript")
+        active = _wp_recent(transcript, now_ts - _wp_window_s()) if transcript else False
+        view = work_progress_view(state, now, active=active)
+        if not view["visible"]:
+            return "", path
         live = work_progress_live()
         pulse = None
         if live and not view["finished"] and view["current_step"]:
-            pulse = work_progress_pulse(session_id, transcript_path, now.timestamp(), ascii_only)
-        return fmt_work_progress(view, color=not work_progress_no_color(),
-                                 ascii_only=ascii_only, live=live, pulse=pulse)
-    except Exception:
+            pulse = work_progress_pulse(owner, transcript_path, now_ts, ascii_only)
+        return fmt_work_progress(view, color=color, ascii_only=ascii_only, live=live,
+                                 pulse=pulse), path
+    except Exception as e:
+        return _wp_reason_row(f"couldn't draw the bar ({type(e).__name__})", color, ascii_only), path
+
+
+def work_progress_line(session_id, now, transcript_path=None, claude_pid=None):
+    """statusline.py's progress row for this session: the bar, "" when
+    there is none to show (costs one os.path.exists() when no bar is set
+    anywhere), or -- since 0.27.0, instead of a silent "" -- a short
+    "progress: <reason>" when a bar exists but cannot be drawn.
+    `transcript_path` (from the status line's payload) lets the pulse see
+    the session's own writes; without it only the tasks folder is seen."""
+    try:
+        return _wp_own(session_id, now, transcript_path, claude_pid)[0]
+    except Exception as e:
+        return _wp_reason_row(f"couldn't draw the bar ({type(e).__name__})",
+                              not work_progress_no_color())
+
+
+def work_progress_others(session_id, now, exclude=(), limit=None):
+    """Views of the bars OTHER live sessions have up, newest first, at most
+    CLAUDE_USAGE_PROGRESS_OTHERS (default 3; 0 shows none). A session is
+    live while its bar was touched, or its transcript written, within the
+    last CLAUDE_USAGE_PROGRESS_OTHERS_HOURS (default 2). Bars that are
+    hidden in their own session (finished a while ago) stay hidden here."""
+    if limit is None:
+        limit = int(_env_float("CLAUDE_USAGE_PROGRESS_OTHERS", 3))
+    if limit <= 0:
+        return []
+    now_ts, window = now.timestamp(), _wp_window_s()
+    own = _WP_SESSION_RE.sub("", str(session_id or ""))[:80]
+    found = []
+    for path in _wp_bar_files():
+        name = os.path.basename(path)[len("work-progress-"):-len(".json")]
+        if (own and name == own) or path in exclude:
+            continue
+        raw = _wp_read_raw(path)
+        if not raw:
+            continue
+        state = work_progress_normalize(raw, raw.get("session") or name)
+        if not state or (session_id and state["session"] == session_id):
+            continue
+        written = _wp_mtime(state["transcript"])
+        last = max(state["updated_at"], written or 0)
+        if now_ts - last > window:
+            continue
+        active = written is not None and now_ts - written <= window
+        view = work_progress_view(state, now, active=active)
+        if view["visible"]:
+            found.append((last, state["session"], view))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [dict(view, session=sid) for _, sid, view in found[:limit]]
+
+
+def fmt_work_progress_others(views, color=True, ascii_only=False, columns=None):
+    """The other sessions' bars on one row, each `<name> · NN% · ~ETA`,
+    e.g. 'other sessions  api migration · 45% · ~20m  │  data import · 10% · ~1h'.
+    The same calm hue as this session's row, nothing dimmed. Fitted to the
+    terminal: names shorten, then the oldest entries drop off."""
+    if not views:
         return ""
+    if columns is None:
+        columns = _live_columns()
+    hue, _, _, label_code = work_progress_palette(work_progress_appearance())
+    ell, dot, gap = ("...", " | ", "  /  ") if ascii_only else ("…", " · ", "  │  ")
+
+    def paint(code, text):
+        return f"\033[{code}m{text}\033[0m" if color and code and text else text
+
+    def entry(view, name_limit):
+        name = _wp_trim(view["label"], name_limit, ell) or f"session {str(view['session'])[:8]}"
+        parts = [name, f"{view['percent']}%"]
+        if view["finished"]:
+            parts.append("done" if ascii_only else "✓ done")
+        else:
+            left = work_progress_left_text(view).replace(" left", "")
+            if left:
+                parts.append(left)
+        return dot.join(parts)
+
+    budget = columns - RIGHT_ALIGN_MARGIN if columns else None
+    head = paint(label_code, "other sessions")
+    row = ""
+    for name_limit in (24, 14, 8):
+        for count in range(len(views), 0, -1):
+            row = head + "  " + paint(hue, gap.join(entry(v, name_limit) for v in views[:count]))
+            if budget is None or _wp_width(row) <= budget:
+                return row
+    return _wp_cut(row, budget, ell)
+
+
+def work_progress_rows(session_id, now, transcript_path=None, claude_pid=None):
+    """Every progress row statusline.py draws, top to bottom: this
+    session's own bar (or why it can't be drawn), then the other live
+    sessions' bars on one compact row. Never raises."""
+    rows, own_path = [], None
+    try:
+        row, own_path = _wp_own(session_id, now, transcript_path, claude_pid)
+        if row:
+            rows.append(row)
+    except Exception as e:
+        rows.append(_wp_reason_row(f"couldn't draw the bar ({type(e).__name__})",
+                                   not work_progress_no_color()))
+    try:
+        others = work_progress_others(session_id, now, exclude=(own_path,) if own_path else ())
+        if others:
+            rows.append(fmt_work_progress_others(others, color=not work_progress_no_color(),
+                                                 ascii_only=work_progress_ascii_default()))
+    except Exception as e:
+        rows.append(_wp_reason_row(f"couldn't read the other sessions' bars ({type(e).__name__})",
+                                   not work_progress_no_color()))
+    return rows
+
+
+def work_progress_prune(now_ts=None, keep=()):
+    """Removes the bars of sessions that have ended, and what killed writes
+    left behind. A bar goes when no running Claude Code process holds its
+    session (per the registry) and neither the bar nor the session's
+    transcript has changed for CLAUDE_USAGE_PROGRESS_PRUNE_HOURS: 2 hours
+    by default, or 24 when this Claude Code keeps no registry and liveness
+    can only be told from file times. Run by work-progress.py's writes and
+    the SessionStart hook, never by a redraw. Returns the paths removed."""
+    import glob
+    now_ts = datetime.now(timezone.utc).timestamp() if now_ts is None else now_ts
+    registry = claude_sessions()
+    alive_sessions = set(registry.values()) if registry else set()
+    hours = _env_float("CLAUDE_USAGE_PROGRESS_PRUNE_HOURS", 2 if registry is not None else 24)
+    cutoff = now_ts - max(0.0, hours) * 3600
+    removed = []
+
+    def remove(path):
+        try:
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            pass
+
+    for path in _wp_bar_files():
+        if path in keep:
+            continue
+        raw = _wp_read_raw(path) or {}
+        sid = raw.get("session")
+        if (sid and sid in alive_sessions) or (registry and raw.get("claude_pid") in registry):
+            continue
+        transcript = raw.get("transcript") if isinstance(raw.get("transcript"), str) else None
+        last = max(_wp_mtime(path) or 0, _wp_time(raw.get("updated_at")) or 0,
+                   _wp_mtime(transcript) or 0)
+        if last < cutoff:
+            remove(path)
+            remove(work_progress_pulse_path(os.path.basename(path)[len("work-progress-"):-5]) or "")
+    hour_ago = now_ts - 3600
+    for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, ".work-progress-*.tmp")):
+        if (_wp_mtime(path) or now_ts) < hour_ago:
+            remove(path)
+    for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, ".work-progress-*.pulse")):
+        sid = os.path.basename(path)[len(".work-progress-"):-len(".pulse")]
+        if not os.path.exists(work_progress_path(sid) or "") and (_wp_mtime(path) or now_ts) < hour_ago:
+            remove(path)
+    return removed
 
 
 # --- Hands off the Mac -------------------------------------------------------

@@ -5,7 +5,8 @@
     python3 docs/make_progress_demo.py preview.png # one still, all frames stacked
 
 Each frame shows the same bar on a light terminal and on a dark one, so a
-change to the colours is judged on both before it ships. Needs Pillow
+change to the colours is judged on both before it ships. The last frame adds
+the row of other sessions' bars (0.27.0) under this session's own. Needs Pillow
 (`pip install pillow`); nothing else in the repo does.
 """
 import os
@@ -63,22 +64,26 @@ def spans(line, theme):
     return out
 
 
-def frame(view, caption, pulse=None, size=15, width=1180):
+def frame(view, caption, pulse=None, size=15, width=1180, others=None):
     regular, pad, row = font(size), 18, size + 14
-    image = Image.new("RGB", (width, pad * 2 + row * 4 + 10), (255, 255, 255))
+    image = Image.new("RGB", (width, pad * 2 + row * 6 + 10), (255, 255, 255))
     draw = ImageDraw.Draw(image)
     y = 0
     for theme in ("light", "dark"):
         os.environ["CLAUDE_USAGE_PROGRESS_APPEARANCE"] = theme
-        height = pad + row * 2
+        height = pad + row * 3
         draw.rectangle([0, y, width, y + height], fill=THEMES[theme]["bg"])
         draw.text((pad, y + 8), f"{caption}  ·  {theme} terminal", font=font(size - 3),
                   fill=THEMES[theme]["dim"])
-        x = pad
-        for text, colour, bold in spans(uc.fmt_work_progress(view, columns=140, live=True, pulse=pulse), theme):
-            draw.text((x, y + 8 + row), text, font=regular, fill=colour,
-                      stroke_width=1 if bold else 0, stroke_fill=colour)
-            x += draw.textlength(text, font=regular)
+        lines = [uc.fmt_work_progress(view, columns=140, live=True, pulse=pulse)]
+        if others:
+            lines.append(uc.fmt_work_progress_others(others, columns=140))
+        for n, line in enumerate(lines, start=1):
+            x = pad
+            for text, colour, bold in spans(line, theme):
+                draw.text((x, y + 8 + row * n), text, font=regular, fill=colour,
+                          stroke_width=1 if bold else 0, stroke_fill=colour)
+                x += draw.textlength(text, font=regular)
         y += height + 5
     return image
 
@@ -110,8 +115,26 @@ def views():
             (at(102, {"build": 22, "review": 51, "test": 90, "ship": 102}, ""), "done", None)]
 
 
+def other_sessions():
+    """Two other sessions with bars up, for the last frame."""
+    now = time.time()
+    out = []
+    for label, steps, done, eta in (("api migration", ["a", "b", "c", "d"], 2, 20),
+                                    ("data import", ["a", "b", "c", "d", "e"], 1, 65)):
+        state = {"session": label, "label": label, "steps": steps, "started_at": now - 3600,
+                 "updated_at": now - 60, "eta_at": now + eta * 60,
+                 "finished": {s: now - 600 for s in steps[:done]}}
+        view = uc.work_progress_view(uc.work_progress_normalize(state, label),
+                                     datetime.fromtimestamp(now, timezone.utc))
+        out.append(dict(view, session=label))
+    return out
+
+
 def main():
     frames = [frame(view, caption, pulse) for view, caption, pulse in views()]
+    running = views()[5]
+    frames.append(frame(running[0], "other sessions' bars, on the row under this one", running[2],
+                        others=other_sessions()))
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "progress-demo.gif")
     if target.endswith(".png"):
         sheet = Image.new("RGB", (frames[0].width, sum(f.height + 6 for f in frames)), (255, 255, 255))
@@ -121,7 +144,7 @@ def main():
         sheet.save(target)
     else:
         # The three live frames tick at the status line's own 2 second pace.
-        durations = [2200, 1000, 1000, 1000, 2200, 2200, 2200, 2200]
+        durations = [2200, 1000, 1000, 1000, 2200, 2200, 2200, 2200, 3000]
         frames[0].save(target, save_all=True, append_images=frames[1:], duration=durations, loop=0)
     print("wrote", target)
 

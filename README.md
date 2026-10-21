@@ -36,7 +36,7 @@ spot (it can't see that model's usage outside this CLI) — it leans hard
 toward reporting itself stale rather than showing a confident wrong number;
 see the section below before relying on it.
 
-![version](https://img.shields.io/badge/version-0.22.1-informational)
+![version](https://img.shields.io/badge/version-0.27.0-informational)
 ![MIT license](https://img.shields.io/badge/license-MIT-blue)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
@@ -93,6 +93,29 @@ by design, so a stray misconfiguration can never repoint it at an
 untrusted source. Every network call has a short timeout and fails silent
 on any error; an update check should never be why a session start hangs
 or a hook errors out because your network is offline or flaky.
+
+### A star, asked once
+
+If the gauge is useful, a star on GitHub helps other people find it. The
+gauge asks about that **once per machine**, and only where someone can
+answer: at the end of `./install.sh` in a terminal, in the session after an
+update applies (the session is asked to put the question to you in a
+sentence), or when you type `/gauge-star`. It asks only when the machine
+already shows a GitHub account, read from what's on disk: the GitHub CLI's
+`hosts.yml`, a GitHub entry in your git config, a github.com item in the
+macOS keychain (its presence only; the password is never read), or `gh auth
+status`. The only calls off the machine are the GitHub CLI's own calls to
+GitHub (`gh auth status`, and whether your account has already starred it),
+made only in a terminal or after you typed `/gauge-star`, never from a hook.
+When unsure, it says nothing.
+
+**It never stars anything on its own.** Only a yes stars it: through the
+GitHub CLI when that's signed in, otherwise by opening the repository's page
+for you to press Star. Whatever the answer, it records that it asked
+(`~/.claude/scripts/.claude-quota-gauge-star-asked`) and never asks again. An
+account that has already starred it is never asked, and the status line
+never asks at all. `python3 ~/.claude/scripts/gauge-star.py status` shows
+what it sees.
 
 ---
 
@@ -308,8 +331,12 @@ charge is in view while a long session runs:
 | Charging | green with `⚡`, and the edge of the fill rises a step at each redraw |
 | Charged, or plugged in and held | dimmed green, still |
 
-The level comes from `pmset -g batt`, read by the background writer together
-with the rest of the sample, so a redraw never waits for it. While the Mac
+The level comes from `pmset -g batt`, read by the background writer, so a
+redraw never waits for it. The writer reads the power source every second on
+its own, apart from the slower samplers (it answers in milliseconds), and
+rewrites the cell the moment the source, the state or the level changes: plug
+the charger in and `⚡` shows on the next redraw. (Before 0.27.0 the change
+waited for the next full sample, 9 seconds on average and up to 17.) While the Mac
 runs on battery the writer samples less often (every 5 seconds, every 8 under
 20%), so the gauge itself draws less from a battery that is running down.
 A Mac without a battery shows no cell. `CLAUDE_USAGE_BATTERY=0` leaves the
@@ -424,7 +451,7 @@ other two, so you can see how far along it is and roughly how long is left
 without asking. The session sets it, marks steps as they finish, and clears
 it at the end; the line exists only while a bar is set.
 
-![the work progress line through a task, each frame on a light terminal and a dark one: set with four named steps and a 1h 30m estimate, a step finishing, halfway, an amber "quiet 21m" mark after nothing has moved, and the green "done in 1h 42m"](docs/progress-demo.gif)
+![the work progress line through a task, each frame on a light terminal and a dark one: set with four named steps and a 1h 30m estimate, a step finishing, halfway, an amber "quiet 21m" mark after nothing has moved, the green "done in 1h 42m", and the row of other sessions' bars under this session's own](docs/progress-demo.gif)
 
 ```
 release 2.4 ████████▒▒░░░░░░ 50% · 2/4 ▸ test ◑ · 42m 07s in · ~35m left · migrating fixtures
@@ -444,8 +471,56 @@ release 2.4 ████████▒▒░░░░░░ 50% · 2/4 ▸ test
 
 When the last step finishes, the line turns green and reads
 `✓ done in 1h 42m` for 30 minutes, then hides. A bar nobody has touched for
-8 hours hides too, so a session that ended mid-task never leaves one on
-screen.
+8 hours hides too once its session has gone quiet as well, so a session that
+ended mid-task never leaves one on screen; while the session is still
+working, the bar stays up with its amber `quiet` mark instead.
+
+**One bar per session.** Each session has its own bar, and a session that
+never set one shows none, which is why a bar seen in one session isn't in
+another. Set one at the start of any long task (`/progress <task>`, or the
+`CLAUDE.md` lines under [Having sessions keep it current](#having-sessions-keep-it-current)).
+Every session does see the others' bars, though: see
+[Other sessions' bars](#other-sessions-bars).
+
+### Other sessions' bars
+
+When other sessions have a bar up, a compact row under this session's own
+lists them, newest first, at most three, so a long task in another terminal
+stays in view:
+
+```
+other sessions  api migration · 50% · ~30m  │  data import · 20% · ~1h 30m
+```
+
+Each entry is `<label> · <percent> · ~<time left>` (`✓ done` for 30 minutes
+after one finishes). A session counts as live while its bar was touched, or
+its transcript written, in the last 2 hours; with none live the row isn't
+there at all. It fits the terminal by shortening labels and then dropping
+the oldest entries. `CLAUDE_USAGE_PROGRESS_OTHERS=0` hides it (or sets how
+many to list), and `CLAUDE_USAGE_PROGRESS_OTHERS_HOURS` sets the window.
+
+### When the bar can't be drawn
+
+The row never just disappears on an error. If this session's bar file can't
+be read, or drawing it fails, the row says so in a few words,
+`progress: this session's bar can't be read; /progress sets it again` or
+`progress: couldn't draw the bar (ValueError)`, and the rest of the status
+line draws as usual. 0.27.0 also closed the ways the row could vanish or
+break:
+
+| Case | What happens now |
+| --- | --- |
+| A shell without `CLAUDE_CODE_SESSION_ID` | `work-progress.py` takes the session from Claude Code's own registry of running sessions (`~/.claude/sessions/<pid>.json`) for the Claude Code process above it |
+| The session id changes under a running session (a cleared or resumed conversation) | The bar follows its Claude Code process: the status line keeps drawing it, and the next command moves it to the new id |
+| A redraw during a write | Writes go through a temporary file and a rename, so a redraw sees the old bar or the new one, never half of one (tested under a stream of writes) |
+| Untouched for 8 hours in a session still working | Stays up with its `quiet` mark (above) |
+| A narrow terminal, a long label or step, wide characters (Japanese, emoji) | Widths are measured in terminal columns; past the note and the clock, the label, the step name and the bar shrink in turn, and a row still too wide is cut at the edge, never wrapped |
+| A newline, tab or escape code in a label, step or note | Removed before drawing, so the row stays one clean line |
+| A step name with a comma in it | `set --step "build, then sign" --step ship` (repeat `--step` for each) |
+| A terminal whose encoding can't carry a character | The character is replaced; the status line is drawn (it used to fail as a whole) |
+| An estimate whose time has passed | `past estimate` until a finished step gives a pace, never a negative time |
+| Many commands at once, from one session or many | One lock serializes the writes; every step counts |
+| Bars of sessions that have ended | Removed by the next command or session start once no running Claude Code holds the session and nothing has touched the bar or its transcript for 2 hours (24 when Claude Code keeps no registry) |
 
 ### Commands
 
@@ -462,7 +537,7 @@ wp clear
 
 | Command | What it does |
 | --- | --- |
-| `set LABEL [--steps a,b,c \| --total N] [--eta DUR]` | Starts a bar. Run again with the same label while it's going, it re-plans and keeps the clock and the finished steps (`--restart` starts over). Also takes `--note`, `--done N` and `--quiet-min N` |
+| `set LABEL [--steps a,b,c \| --total N] [--eta DUR]` | Starts a bar. Run again with the same label while it's going, it re-plans and keeps the clock and the finished steps (`--restart` starts over). Also takes `--note`, `--done N`, `--quiet-min N`, and `--step NAME` (repeated, for names with commas) |
 | `step [NAME]` (or `done`) | Marks `NAME` finished, or the current step. Steps finish in any order, so parallel lanes count correctly; a unique prefix of a name is enough |
 | `bump` | Marks the current step finished |
 | `note TEXT` | Replaces the note; no text clears it |
@@ -478,11 +553,13 @@ finish a step and restate the estimate.
 bar: Claude Code sets `CLAUDE_CODE_SESSION_ID` in every shell a session
 runs, so there's nothing to pass. From a plain terminal, pass `--session
 <id>` (the id in the bar's `claude --resume <id>`). Two sessions side by
-side each get their own bar, and neither can see or change the other's.
+side each get their own bar, and neither can change the other's; each sees
+the other's only on the compact row of other sessions' bars.
 State lives in `~/.claude/scripts/work-progress-<session>.json`, written
 atomically under a lock, so parallel lanes finishing at the same moment all
-count; files untouched for a week are pruned. A missing or unreadable file
-draws nothing and leaves the rest of the status line alone, and a command
+count; the bars of sessions that have ended are removed (see the table
+above). A missing file draws nothing, an unreadable one says so in a few
+words, and either way the rest of the status line is left alone; a command
 with nothing to act on says so on stderr and exits 0, so it never fails the
 command chain around it.
 
@@ -566,8 +643,9 @@ up, and `/progress` alone to see where it stands.
 
 **Cost.** `statusline.py` reads the bar in-process, the same way it reads
 the ultracode marker: a session with no bar pays one file-existence check
-per render, and a session with one reads a file under 1 KB. No extra
-process either way.
+per render, and a session with one reads a file under 1 KB. The row of other
+sessions' bars lists the bar files in `~/.claude/scripts` and reads each
+(a few, under 1 KB each) once per render. No extra process either way.
 
 **Display.** Colour follows [`NO_COLOR`](https://no-color.org).
 The row is drawn in one calm hue, the bar, the numbers and the note alike,
@@ -621,12 +699,15 @@ need — it's loaded automatically, including by the statusline command, the
 | `CLAUDE_USAGE_UC_RESET_SOON_PCT` | `15` | Points already used. `"reset_soon"` only fires above this much usage on the pool — see above |
 | `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly estimate is at or past this % — see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
 | `CLAUDE_USAGE_PROGRESS_QUIET_MIN` | `20` | Minutes without an update before the progress bar shows `⚠ quiet`; `0` turns the mark off — see [Work progress bar](#work-progress-bar) |
-| `CLAUDE_USAGE_PROGRESS_STALE_HOURS` | `8` | Hours untouched before a progress bar hides |
+| `CLAUDE_USAGE_PROGRESS_STALE_HOURS` | `8` | Hours untouched before a progress bar hides, once its session has gone quiet too |
 | `CLAUDE_USAGE_PROGRESS_DONE_MIN` | `30` | Minutes a finished progress bar stays up with its total time |
 | `CLAUDE_USAGE_PROGRESS_WIDTH` | a tenth of the terminal, 8-20 | Progress bar length in cells |
 | `CLAUDE_USAGE_PROGRESS_ASCII` | unset (off) | Draw the progress bar in ASCII (`[####----]`) for terminals without block characters |
 | `CLAUDE_USAGE_PROGRESS_COLOR` | `calm` | The progress row's look: `calm` (one hue for the whole row, nothing dimmed), `plain` (the terminal's own text colour), `accent` (a warm bar with dimmed details), or a 256-colour number to use as the hue |
 | `CLAUDE_USAGE_PROGRESS_APPEARANCE` | unset | `light` or `dark` picks the deeper or the lighter tone of `calm`; unset uses a middle tone that reads on both |
+| `CLAUDE_USAGE_PROGRESS_OTHERS` | `3` | How many other sessions' bars the row under this session's lists; `0` hides the row — see [Other sessions' bars](#other-sessions-bars) |
+| `CLAUDE_USAGE_PROGRESS_OTHERS_HOURS` | `2` | Hours within which another session's bar or transcript must have changed for it to be listed |
+| `CLAUDE_USAGE_PROGRESS_PRUNE_HOURS` | `2` (`24` without Claude Code's session registry) | Hours untouched before the bar of a session that has ended is removed |
 | `CLAUDE_USAGE_BATTERY` | `1` (on) | `0` leaves the battery cell out of the workload line — see [Battery](#battery) |
 
 ## The PENDING.md convention
