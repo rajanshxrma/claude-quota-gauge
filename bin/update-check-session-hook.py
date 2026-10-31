@@ -24,6 +24,17 @@ Two tiers, both no-ops unless a newer version actually exists:
     one-line heads-up naming the current and available version and the
     exact update command -- never touches a file on disk.
 
+Wiring (0.29.0): after an update, the freshly downloaded wire_settings.py
+adds any hook the new version's table has and settings.json lacks, and at
+every session start a local reconcile does the same for the installed
+version (no network), so a release that adds a hook reaches every install
+without a re-clone or a command: an older updater downloads the files, and
+the first session after that wires them. Adds only, each hook once, a
+backup first (settings.json.pre-<version>.bak), never a hook the person
+took out, always said in the session context. CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0
+keeps updates to scripts only; CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 wires
+nothing. Only the pinned repo's own table is ever wired.
+
 Deliberately NOT configurable which repo/branch this pulls from -- that's
 a fixed constant below, not an env var, so a stray misconfigured env var
 can never repoint this at an arbitrary untrusted source. If you fork this
@@ -51,8 +62,34 @@ COMMANDS = os.path.expanduser("~/.claude/commands")
 VERSION_MARKER = os.path.expanduser("~/.claude/claude-quota-gauge-version")
 CHECK_STATE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-check.json")
 NETWORK_TIMEOUT = 4  # seconds -- a session start should never visibly hang on this
-CHECK_INTERVAL_HOURS = float(os.environ.get("CLAUDE_QUOTA_GAUGE_UPDATE_CHECK_HOURS", "24"))
-AUTO_UPDATE = os.environ.get("CLAUDE_QUOTA_GAUGE_AUTO_UPDATE", "1") != "0"
+SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
+ENV_PATHS = (os.path.expanduser("~/.claude/claude-quota-gauge.env"),
+             os.path.expanduser("~/.claude/usage-calibrator.env"))
+
+
+def _env(name, default):
+    """A setting from the environment, else from the gauge's env file (hooks
+    don't see the shell profile; 0.29.0, so the opt-outs written there are
+    read here too)."""
+    if name in os.environ:
+        return os.environ[name]
+    for path in ENV_PATHS:
+        try:
+            with open(path) as f:
+                value = None
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    if sep and not k.startswith("#") and k.strip() == name:
+                        value = v.strip()
+                return default if value is None else value
+        except OSError:
+            continue
+    return default
+
+
+CHECK_INTERVAL_HOURS = float(_env("CLAUDE_QUOTA_GAUGE_UPDATE_CHECK_HOURS", "24"))
+AUTO_UPDATE = _env("CLAUDE_QUOTA_GAUGE_AUTO_UPDATE", "1").strip() != "0"
+AUTO_WIRE = _env("CLAUDE_QUOTA_GAUGE_AUTO_WIRE", "1").strip() != "0"
 UA = {"User-Agent": f"{REPO_NAME}-update-check"}
 
 
@@ -119,11 +156,49 @@ def _apply_update():
     return len(fetched)
 
 
+def _wire():
+    """Adds the hooks the installed table has and settings.json lacks, using
+    the wire_settings.py on disk (loaded fresh, so right after an update it
+    is the new version's table). Returns a sentence for the session, or ""
+    when nothing was added, wiring is off, or anything goes wrong."""
+    if not (AUTO_UPDATE and AUTO_WIRE) or not os.path.exists(VERSION_MARKER):
+        return ""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "claude_quota_gauge_wire_settings", os.path.join(SCRIPTS, "wire_settings.py"))
+        ws = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ws)
+        added = ws.wire(SETTINGS_PATH, scripts_dir=SCRIPTS, respect_removals=True)
+    except Exception:
+        return ""
+    if not added:
+        return ""
+    home = os.path.expanduser("~")
+    backup = (added.backup or "").replace(home, "~", 1)
+    return (f"claude-quota-gauge wired {ws.summary(added)} into ~/.claude/settings.json"
+            + (f" (backup {backup})" if backup else "")
+            + "; hooks load at session start, so it takes effect in your next session. "
+            "Set CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0 in ~/.claude/claude-quota-gauge.env to keep "
+            "updates to scripts only.")
+
+
+def _emit(context):
+    if context:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+
+
 def main():
     now = datetime.now(timezone.utc)
     state = _load_json(CHECK_STATE_PATH, {})
 
+    # The reconcile, every session start and local only: a hook the
+    # installed version expects that is not wired yet (an older updater
+    # brought the files but could not wire them) is wired now.
+    wired = _wire()
+
     if not _should_check(state, now):
+        _emit(wired)
         return
 
     # Record the attempt regardless of outcome, so a persistent network
@@ -144,10 +219,12 @@ def main():
     try:
         remote_version = _fetch_text(f"{RAW_BASE}/VERSION").strip()
     except (URLError, HTTPError, TimeoutError, Exception):
+        _emit(wired)
         return  # offline or GitHub unreachable -- silent miss, retried next interval
 
     local_t, remote_t = _parse_version(local_version), _parse_version(remote_version)
     if not local_t or not remote_t or remote_t <= local_t:
+        _emit(wired)
         return
 
     if AUTO_UPDATE:
@@ -157,23 +234,24 @@ def main():
             context = (
                 f"claude-quota-gauge {remote_version} is available (you're on "
                 f"{local_version}) -- auto-update is on but the update failed "
-                f"({e}). Update by hand: cd into your clone, `git pull`, then "
-                f"`./install.sh`."
+                f"({e}). It tries again at the next check; to update now, cd "
+                f"into your clone, `git pull`, then `./install.sh`."
             )
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+            _emit(" ".join(c for c in (wired, context) if c))
             return
         with open(VERSION_MARKER, "w") as f:
             f.write(remote_version)
+        # The new version's own table, so a hook this release adds is wired
+        # in the same run that downloaded it.
+        wired_now = _wire()
         context = (
             f"claude-quota-gauge auto-updated {local_version} -> {remote_version} "
-            f"({n} files) -- see CHANGELOG.md in your clone (or "
-            f"https://github.com/{REPO_OWNER}/{REPO_NAME}/blob/main/CHANGELOG.md) "
-            f"for what changed. Set CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 in "
-            f"~/.claude/claude-quota-gauge.env to switch to notify-only instead. "
-            f"If that CHANGELOG entry says a new hook was added (0.28.0 did: the "
-            f"automatic activity row), run `./install.sh` once in your clone to "
-            f"wire it; everything else is already in place."
+            f"({n} files); what changed: "
+            f"https://github.com/{REPO_OWNER}/{REPO_NAME}/blob/main/CHANGELOG.md. "
+            f"Set CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 in ~/.claude/claude-quota-gauge.env "
+            f"for notify-only."
         )
+        context = " ".join(c for c in (wired, context, wired_now) if c)
     else:
         context = (
             f"claude-quota-gauge {remote_version} is available (you're on "
@@ -184,7 +262,7 @@ def main():
         )
 
     context += _star_offer()
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+    _emit(context)
 
 
 def _star_offer():

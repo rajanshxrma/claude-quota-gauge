@@ -82,6 +82,14 @@ every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
   silent. This is what every install gets for free, no config needed, so a
   fix shipped upstream reaches every existing clone within a day, not only
   the ones someone remembers to `git pull` by hand.
+
+  New hooks come with it: when a release adds one, the update wires it into
+  `~/.claude/settings.json` and says so, and it takes effect in your next
+  session. Nothing to re-clone and no command to run. It only ever adds,
+  each hook once, saves settings.json to `settings.json.pre-<version>.bak`
+  before the first change, and leaves out any hook you have taken out
+  yourself. Set `CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0` to keep updates to scripts
+  only.
 - **Opt-out: notify only.** Set `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0` in
   `~/.claude/claude-quota-gauge.env` and instead you get a one-line
   heads-up — your version, the available version, and the exact update
@@ -526,9 +534,8 @@ on `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and
 of its own, off the critical path), and writes one small file per session,
 `~/.claude/scripts/work-activity-<session>.json`, which is removed with the
 session's other files once the session has ended. Upgrading from an earlier
-version: run `./install.sh` again from your clone to add the hook (the daily
-auto-update brings the scripts, and a re-run of the installer wires them;
-it adds each hook once, however many times it runs).
+version: the daily auto-update brings the hook and wires it for you (see
+[Keeping it updated](#keeping-it-updated)); it shows from the session after.
 `CLAUDE_USAGE_PROGRESS_AUTO=0` turns the activity row off and stops the hook
 from recording.
 

@@ -4,6 +4,44 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.29.0] - 2026-10-31
+
+Sat 31 Oct 2026.
+
+### Added
+- **Updates install everything, new hooks included.** The daily update
+  already brought every new script; now it also wires any hook a release
+  adds into `~/.claude/settings.json`, so nobody re-clones or runs a command
+  to get a new feature. Installs from 0.27.0 and 0.28.0 get the automatic
+  activity row this way: their updater downloads 0.29.0, and the first
+  session after that wires the activity hook and says so. Hooks load at
+  session start, so the row appears from the session after that.
+  - One table of every hook, `bin/wire_settings.py`, used by both
+    `install.sh` and the updater. It only adds: each hook once, nothing
+    the person wrote is changed, a hook already wired under any path
+    counts as present, and settings.json is saved to
+    `settings.json.pre-<version>.bak` before the first change of each
+    version. A hook the person takes out after it was wired stays out
+    (recorded in `~/.claude/claude-quota-gauge-wiring.json`); running
+    `./install.sh` puts everything back.
+  - The session is told exactly what was wired, where the backup is, and
+    when it takes effect.
+  - `CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0` keeps updates to scripts only;
+    `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0` stays notify-only and wires nothing.
+    Only hooks from this repository's own table are ever wired.
+
+### Fixed
+- The update check now reads `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE` and
+  `CLAUDE_QUOTA_GAUGE_UPDATE_CHECK_HOURS` from
+  `~/.claude/claude-quota-gauge.env` as well as the environment, as the
+  config file describes.
+
+Tests: `tests/test_auto_wire.py` (18 tests): each hook once, a second run
+adding nothing, the person's hooks and settings untouched, the backup
+written once, a broken or symlinked settings.json, a removed hook staying
+out, the reconcile on an up-to-date install, wiring right after a download,
+both opt-outs, and the message naming the hook.
+
 ## [0.28.0] - 2026-10-31
 
 Sat 31 Oct 2026.
@@ -32,8 +70,8 @@ Sat 31 Oct 2026.
   - `CLAUDE_USAGE_PROGRESS_AUTO=0` turns the row off and stops the hook
     from recording. `work-progress.py status` (and `/progress`) shows the
     activity row when no bar is set.
-  - Upgrading: the daily auto-update brings the new scripts; run
-    `./install.sh` again from your clone once to wire the hook.
+  - Upgrading: the daily auto-update brings the new scripts, and from
+    0.29.0 it wires the hook as well; nothing to run.
 - **Every session is told the bar exists.** The `SessionStart` hook adds one
   line saying how to put up a bar for a long task
   (`work-progress.py set "<task>" --steps "a,b,c" --eta 30m`, then `step`,
