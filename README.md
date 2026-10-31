@@ -21,9 +21,11 @@ glance whether to stack jobs in parallel or run them one at a time. It
 reads the same signals Activity Monitor does — CPU, GPU, RAM/swap — with no
 `sudo` prompt, and it's kept fresh by a background sampler without ever
 slowing a render. See [Workload gauge](#workload-gauge-io-bound-vs-compute-bound)
-for how to read it. And while a session works through a long task, it can
-put up a [work progress bar](#work-progress-bar): named steps, time elapsed,
-and an approximate time left.
+for how to read it. And while a session works, a third line shows
+[how the work is going](#work-progress-bar): on its own, how long the turn
+has run, its tool calls and the tool running now; and when the session puts
+up a work progress bar for a long task, named steps, time elapsed and an
+approximate time left.
 
 If your account also has a separate weekly pool for one model (Fable, on
 Claude Max) that `rate_limits` doesn't break out, there's an optional
@@ -36,7 +38,7 @@ spot (it can't see that model's usage outside this CLI) — it leans hard
 toward reporting itself stale rather than showing a confident wrong number;
 see the section below before relying on it.
 
-![version](https://img.shields.io/badge/version-0.27.0-informational)
+![version](https://img.shields.io/badge/version-0.28.0-informational)
 ![MIT license](https://img.shields.io/badge/license-MIT-blue)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
@@ -449,9 +451,19 @@ A session working through something long — a release, a migration, a
 multi-step refactor — can put a progress bar on its own line under the
 other two, so you can see how far along it is and roughly how long is left
 without asking. The session sets it, marks steps as they finish, and clears
-it at the end; the line exists only while a bar is set.
+it at the end.
 
-![the work progress line through a task, each frame on a light terminal and a dark one: set with four named steps and a 1h 30m estimate, a step finishing, halfway, an amber "quiet 21m" mark after nothing has moved, the green "done in 1h 42m", and the row of other sessions' bars under this session's own](docs/progress-demo.gif)
+**What shows by itself, and what needs a `set`.** Every session gets the
+third line on its own while it works: how long the current turn has been
+using tools, how many tool calls it has made, and the tool running now (see
+[With no bar set: the activity row](#with-no-bar-set-the-activity-row)).
+Named steps, a percentage and a time left need the session to `set` a bar,
+because only the session knows what the work is and how much is ahead; each
+session is told how at its start, so a long task gets one without any setup
+on your side. A bar that is set always takes the line over from the
+activity row.
+
+![the work progress line through a task, each frame on a light terminal and a dark one: set with four named steps and a 1h 30m estimate, a step finishing, halfway, an amber "quiet 21m" mark after nothing has moved, the green "done in 1h 42m", the row of other sessions' bars under this session's own, and then the automatic activity row of a session with no bar set: a tool running, the quiet mark, and the finished turn](docs/progress-demo.gif)
 
 ```
 release 2.4 ████████▒▒░░░░░░ 50% · 2/4 ▸ test ◑ · 42m 07s in · ~35m left · migrating fixtures
@@ -475,12 +487,50 @@ When the last step finishes, the line turns green and reads
 ended mid-task never leaves one on screen; while the session is still
 working, the bar stays up with its amber `quiet` mark instead.
 
-**One bar per session.** Each session has its own bar, and a session that
-never set one shows none, which is why a bar seen in one session isn't in
-another. Set one at the start of any long task (`/progress <task>`, or the
-`CLAUDE.md` lines under [Having sessions keep it current](#having-sessions-keep-it-current)).
-Every session does see the others' bars, though: see
+**One bar per session.** Each session has its own bar, which is why a bar
+seen in one session isn't in another; a session that never set one shows its
+activity row instead. A session can set one at the start of any long task
+(the session-start line tells it how, or type `/progress <task>`). Every
+session does see the others' bars, though: see
 [Other sessions' bars](#other-sessions-bars).
+
+### With no bar set: the activity row
+
+While a session has no bar up, the line is drawn from what the session is
+visibly doing, with nothing to set up:
+
+```
+working · 12m 05s in · 48 calls · ▸ Bash ◐
+```
+
+| Piece | Meaning |
+| --- | --- |
+| `working` | The session is in a turn and has been using tools |
+| `12m 05s in` | Time since the turn's first tool call |
+| `48 calls` | Tool calls so far this turn, its agents' included |
+| `▸ Bash ◐` | The tool running now, with the same pulse as a bar; `last Edit` when none is running |
+| `⚠ quiet 21m` | Yellow: nothing has moved for 21 minutes (`CLAUDE_USAGE_PROGRESS_QUIET_MIN`), the same mark a bar gets |
+
+It never shows a percentage or a time left, because nothing here knows how
+much work is ahead. It appears once a turn has used tools for 20 seconds, so
+quick answers don't make the line come and go. When the turn ends it reads
+`last turn · ✓ done in 44m · 71 calls` (for a turn that ran a minute or more)
+until your next message or for 30 minutes (`CLAUDE_USAGE_PROGRESS_DONE_MIN`),
+and it hides under the same 8 hour rule as a bar. A bar set with
+`work-progress.py set` or `/progress` replaces it at once, and it comes back
+when the bar is cleared.
+
+It comes from a small hook, `work-activity-hook.py`, that `install.sh` adds
+on `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and
+`Stop`. The hook runs async, so it never holds up a tool call (about 30 ms
+of its own, off the critical path), and writes one small file per session,
+`~/.claude/scripts/work-activity-<session>.json`, which is removed with the
+session's other files once the session has ended. Upgrading from an earlier
+version: run `./install.sh` again from your clone to add the hook (the daily
+auto-update brings the scripts, and a re-run of the installer wires them;
+it adds each hook once, however many times it runs).
+`CLAUDE_USAGE_PROGRESS_AUTO=0` turns the activity row off and stops the hook
+from recording.
 
 ### Other sessions' bars
 
@@ -625,8 +675,12 @@ timer is what keeps the row moving while a long step runs quietly.
 
 ### Having sessions keep it current
 
-The bar is only as good as its updates. To have sessions use it on their
-own, add something like this to your `CLAUDE.md`:
+The bar is only as good as its updates. Every session is told at its start,
+in one line from the `SessionStart` hook, that the bar exists and how to set
+it, step it and clear it, so sessions put one up for long work on any
+machine with the gauge installed (`CLAUDE_USAGE_PROGRESS_HINT=0` leaves the
+line out). To hold sessions to it more firmly, add something like this to
+your `CLAUDE.md`:
 
 ```markdown
 ## Progress bar
@@ -643,7 +697,8 @@ up, and `/progress` alone to see where it stands.
 
 **Cost.** `statusline.py` reads the bar in-process, the same way it reads
 the ultracode marker: a session with no bar pays one file-existence check
-per render, and a session with one reads a file under 1 KB. The row of other
+per render, plus one more and a read of its activity record (under 1 KB)
+for the activity row, and a session with a bar reads a file under 1 KB. The row of other
 sessions' bars lists the bar files in `~/.claude/scripts` and reads each
 (a few, under 1 KB each) once per render. No extra process either way.
 
@@ -708,6 +763,8 @@ need — it's loaded automatically, including by the statusline command, the
 | `CLAUDE_USAGE_PROGRESS_OTHERS` | `3` | How many other sessions' bars the row under this session's lists; `0` hides the row — see [Other sessions' bars](#other-sessions-bars) |
 | `CLAUDE_USAGE_PROGRESS_OTHERS_HOURS` | `2` | Hours within which another session's bar or transcript must have changed for it to be listed |
 | `CLAUDE_USAGE_PROGRESS_PRUNE_HOURS` | `2` (`24` without Claude Code's session registry) | Hours untouched before the bar of a session that has ended is removed |
+| `CLAUDE_USAGE_PROGRESS_AUTO` | `1` (on) | `0` turns off the automatic activity row and stops its hook from recording — see [With no bar set: the activity row](#with-no-bar-set-the-activity-row) |
+| `CLAUDE_USAGE_PROGRESS_HINT` | `1` (on) | `0` leaves out the session-start line that tells each session how to set a bar |
 | `CLAUDE_USAGE_BATTERY` | `1` (on) | `0` leaves the battery cell out of the workload line — see [Battery](#battery) |
 
 ## The PENDING.md convention

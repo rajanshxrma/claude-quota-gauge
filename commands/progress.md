@@ -4,7 +4,7 @@ description: Show this session's work progress bar, or set one up for the task i
 
 The bar belongs to this session: `~/.claude/scripts/work-progress.py` picks the session up on its own, so there is nothing to pass. Do this now:
 
-1. If `$ARGUMENTS` is empty, run `python3 ~/.claude/scripts/work-progress.py status` and show its output as-is.
+1. If `$ARGUMENTS` is empty, run `python3 ~/.claude/scripts/work-progress.py status` and show its output as-is (with no bar set, it shows the automatic activity row the status line is drawing instead).
 2. If `$ARGUMENTS` is `clear`, run `python3 ~/.claude/scripts/work-progress.py clear` and confirm.
 3. Otherwise `$ARGUMENTS` describes the work to track. Set a bar up for it:
    - a short label naming the work, under 30 characters (e.g. `release 2.4`);

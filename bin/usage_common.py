@@ -2609,19 +2609,207 @@ def _wp_reason_row(text, color=True, ascii_only=False):
     return f"\033[{hue}m{row}\033[0m" if color and hue else row
 
 
+# --- Automatic activity row (0.28.0) -----------------------------------------
+# A bar needs something to set it. Most sessions never get asked to, so the
+# status line also draws a row from what the session is visibly doing: the
+# hooks in bin/work-activity-hook.py record, per session, when a turn started
+# using tools, how many tool calls have run, which tool is running or ran
+# last, and when anything last moved. This row is drawn only while the
+# session has no bar of its own showing; a bar set with work-progress.py
+# always wins. It never shows a percentage or a time left: nothing here knows
+# how much work is ahead, so it says only what has happened.
+
+WA_SHOW_AFTER_S = 20  # a turn shorter than this never draws the row (no flicker)
+WA_DONE_MIN_RUN_S = 60  # only a run at least this long keeps a "done" row after it ends
+WA_IN_FLIGHT_MAX_S = 6 * 3600  # an in-flight entry older than this lost its PostToolUse
+
+
+def work_activity_path(session_id):
+    safe = _WP_SESSION_RE.sub("", str(session_id or ""))[:80]
+    return os.path.join(WORK_PROGRESS_DIR, f"work-activity-{safe}.json") if safe else None
+
+
+def work_activity_on():
+    """The automatic row, on unless CLAUDE_USAGE_PROGRESS_AUTO=0."""
+    return os.environ.get("CLAUDE_USAGE_PROGRESS_AUTO", "1").strip() != "0"
+
+
+def work_activity_load(session_id):
+    """This session's activity record, normalized, or None (no id, no file,
+    unreadable, another session's, or no run recorded yet)."""
+    path = work_activity_path(session_id)
+    raw = _wp_read_raw(path) if path and os.path.exists(path) else None
+    if not raw or (raw.get("session") and raw.get("session") != session_id):
+        return None
+    started = _wp_time(raw.get("started_at"))
+    if started is None:
+        return None
+    try:
+        calls = max(0, int(raw.get("calls") or 0))
+    except (TypeError, ValueError):
+        calls = 0
+    flight = []
+    for entry in (raw.get("in_flight") or {}).values() if isinstance(raw.get("in_flight"), dict) else ():
+        if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], str):
+            since = _wp_time(entry[1])
+            if since is not None:
+                flight.append((since, entry[0]))
+    last_tool = raw.get("last_tool")
+    transcript = raw.get("transcript")
+    return {
+        "session": session_id, "started_at": started, "calls": calls,
+        "stopped_at": _wp_time(raw.get("stopped_at")),
+        "updated_at": _wp_time(raw.get("updated_at")) or started,
+        "last_tool": last_tool if isinstance(last_tool, str) else None,
+        "in_flight": sorted(flight),
+        "transcript": transcript if isinstance(transcript, str) and transcript.endswith(".jsonl") else None,
+    }
+
+
+def work_activity_view(rec, now, active=False):
+    """What the automatic row shows: elapsed time since the run's first tool
+    call, the calls so far, the tool running now (else the last one), and
+    the quiet mark, under the same rules as a bar -- quiet after
+    CLAUDE_USAGE_PROGRESS_QUIET_MIN, hidden after
+    CLAUDE_USAGE_PROGRESS_STALE_HOURS untouched in a session gone quiet, and
+    a finished run kept for CLAUDE_USAGE_PROGRESS_DONE_MIN."""
+    now_ts = now.timestamp()
+    started, stopped = rec["started_at"], rec["stopped_at"]
+    finished = stopped is not None
+    end = stopped if finished else now_ts
+    elapsed = max(0.0, end - started)
+    since_update = max(0.0, now_ts - max(rec["updated_at"], started))
+    flight = [(t, name) for t, name in rec["in_flight"] if now_ts - t <= WA_IN_FLIGHT_MAX_S]
+    tool, tool_running = (flight[-1][1], True) if flight and not finished else (rec["last_tool"], False)
+    quiet_after = max(0.0, _env_float("CLAUDE_USAGE_PROGRESS_QUIET_MIN", 20)) * 60
+    hidden = None
+    if finished:
+        if elapsed < WA_DONE_MIN_RUN_S:
+            hidden = "short"
+        elif now_ts - stopped > _env_float("CLAUDE_USAGE_PROGRESS_DONE_MIN", 30) * 60:
+            hidden = "finished"
+    elif elapsed < WA_SHOW_AFTER_S:
+        hidden = "short"
+    elif since_update > _env_float("CLAUDE_USAGE_PROGRESS_STALE_HOURS", 8) * 3600 and not active:
+        hidden = "stale"
+    return {
+        "elapsed_s": int(round(elapsed)), "calls": rec["calls"],
+        "tool": tool, "tool_running": tool_running, "finished": finished,
+        "quiet": (not finished) and quiet_after > 0 and since_update >= quiet_after,
+        "quiet_s": int(round(since_update)),
+        "visible": hidden is None, "hidden_reason": hidden,
+    }
+
+
+def _wa_tool_label(name):
+    """A tool name as the row shows it: an MCP tool's
+    `mcp__server__tool` reads `server/tool`."""
+    name = str(name or "")
+    if name.startswith("mcp__"):
+        name = "/".join(p for p in name[5:].split("__", 1) if p)
+    return name
+
+
+def fmt_work_activity(view, color=True, ascii_only=False, columns=None, live=None, pulse=None):
+    """The automatic row, e.g.
+    'working · 12m 05s in · 48 calls · ▸ Bash ◐'
+    -- 'last Edit' once nothing is running, a yellow '⚠ quiet 21m' when
+    nothing has moved past the quiet threshold, and
+    'last turn · ✓ done in 12m · 48 calls' (the done part green) after the
+    turn ends. One calm hue, nothing
+    dimmed, the same palette as a bar. Sized to the terminal: the clock's
+    seconds go first, then the tool, then the count, then it is cut."""
+    if columns is None:
+        columns = _live_columns()
+    if live is None:
+        live = work_progress_live()
+
+    def paint(code, text):
+        return f"\033[{code}m{text}\033[0m" if color and code and text else text
+
+    hue, detail, _, label_code = work_progress_palette(work_progress_appearance())
+    raw_sep, ell = (" | ", "...") if ascii_only else (" · ", "…")
+    sep = paint(detail, raw_sep)
+    budget = columns - RIGHT_ALIGN_MARGIN if columns else None
+    calls = f"{view['calls']} call{'' if view['calls'] == 1 else 's'}"
+
+    def build(clock, with_tool=True, with_calls=True):
+        if view["finished"]:
+            check = "" if ascii_only else "✓ "
+            pieces = [paint(label_code, "last turn"),
+                      paint("32", f"{check}done in {fmt_span(view['elapsed_s'])}")]
+            if with_calls:
+                pieces.append(paint(hue, calls))
+            return sep.join(pieces)
+        pieces = [paint(label_code, "working"), paint(hue, f"{clock(view['elapsed_s'])} in")]
+        if with_calls:
+            pieces.append(paint(hue, calls))
+        if with_tool and view["tool"]:
+            name = _wp_trim(_wa_tool_label(view["tool"]), 32, ell)
+            if view["tool_running"]:
+                text = f"{'>' if ascii_only else '▸'} {name}"
+                if live and pulse:
+                    text += f" {pulse}"
+            else:
+                text = f"last {name}"
+            pieces.append(paint(hue, text))
+        if view["quiet"]:
+            mark = "! " if ascii_only else "⚠ "
+            pieces.append(paint("33", f"{mark}quiet {fmt_span(view['quiet_s'])}"))
+        return sep.join(pieces)
+
+    clocks = (fmt_span_clock, fmt_span) if live and not view["finished"] else (fmt_span,)
+    attempts = [(c, True, True) for c in clocks] + [(fmt_span, False, True), (fmt_span, False, False)]
+    line = ""
+    for clock, with_tool, with_calls in attempts:
+        line = build(clock, with_tool, with_calls)
+        if budget is None or _wp_width(line) <= budget:
+            return line
+    return _wp_cut(line, budget, ell)
+
+
+def work_activity_line(session_id, now, transcript_path=None):
+    """The automatic row for this session, or "" when it is off, there is
+    nothing recorded, or the run is hidden. Costs one os.path.exists() for
+    a session the hooks have never seen. Never raises."""
+    try:
+        if not work_activity_on():
+            return ""
+        rec = work_activity_load(session_id)
+        if not rec:
+            return ""
+        now_ts = now.timestamp()
+        transcript = transcript_path or rec["transcript"]
+        active = _wp_recent(transcript, now_ts - _wp_window_s()) if transcript else False
+        view = work_activity_view(rec, now, active=active)
+        if not view["visible"]:
+            return ""
+        ascii_only = work_progress_ascii_default()
+        live = work_progress_live()
+        pulse = None
+        if live and view["tool_running"]:
+            pulse = work_progress_pulse(session_id, transcript_path, now_ts, ascii_only)
+        return fmt_work_activity(view, color=not work_progress_no_color(), ascii_only=ascii_only,
+                                 live=live, pulse=pulse)
+    except Exception:
+        return ""
+
+
 def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
     """(row, path) for this session's bar: its own file, else a bar its
     Claude Code process set under an earlier id. The row is "" when there
     is no bar or it is meant to be hidden (finished a while ago, or
     untouched for hours in a session gone quiet), and a short
-    "progress: ..." when there is a bar it cannot draw."""
+    "progress: ..." when there is a bar it cannot draw. With no bar
+    showing, the row is the automatic activity row (0.28.0), when there is
+    one: a bar the session set always wins over it."""
     color, ascii_only = not work_progress_no_color(), False
     path = work_progress_path(session_id)
     owner = session_id
     if not path or not os.path.exists(path):
         alias = work_progress_alias_path(session_id, claude_pid)
         if not alias:
-            return "", None
+            return work_activity_line(session_id, now, transcript_path), None
         path, owner = alias, (_wp_read_raw(alias) or {}).get("session") or session_id
     try:
         ascii_only = work_progress_ascii_default()
@@ -2637,7 +2825,7 @@ def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
         active = _wp_recent(transcript, now_ts - _wp_window_s()) if transcript else False
         view = work_progress_view(state, now, active=active)
         if not view["visible"]:
-            return "", path
+            return work_activity_line(session_id, now, transcript_path), path
         live = work_progress_live()
         pulse = None
         if live and not view["finished"] and view["current_step"]:
@@ -2758,8 +2946,8 @@ def work_progress_rows(session_id, now, transcript_path=None, claude_pid=None):
 
 
 def work_progress_prune(now_ts=None, keep=()):
-    """Removes the bars of sessions that have ended, and what killed writes
-    left behind. A bar goes when no running Claude Code process holds its
+    """Removes the bars of sessions that have ended (and, since 0.28.0, their
+    automatic activity records), and what killed writes left behind. A bar goes when no running Claude Code process holds its
     session (per the registry) and neither the bar nor the session's
     transcript has changed for CLAUDE_USAGE_PROGRESS_PRUNE_HOURS: 2 hours
     by default, or 24 when this Claude Code keeps no registry and liveness
@@ -2793,10 +2981,22 @@ def work_progress_prune(now_ts=None, keep=()):
         if last < cutoff:
             remove(path)
             remove(work_progress_pulse_path(os.path.basename(path)[len("work-progress-"):-5]) or "")
-    hour_ago = now_ts - 3600
-    for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, ".work-progress-*.tmp")):
-        if (_wp_mtime(path) or now_ts) < hour_ago:
+    # The automatic activity records (0.28.0), under the same rule.
+    for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, "work-activity-*.json")):
+        if path in keep:
+            continue
+        raw = _wp_read_raw(path) or {}
+        sid = raw.get("session")
+        if sid and sid in alive_sessions:
+            continue
+        transcript = raw.get("transcript") if isinstance(raw.get("transcript"), str) else None
+        if max(_wp_mtime(path) or 0, _wp_mtime(transcript) or 0) < cutoff:
             remove(path)
+    hour_ago = now_ts - 3600
+    for pattern in (".work-progress-*.tmp", ".work-activity-*.tmp"):
+        for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, pattern)):
+            if (_wp_mtime(path) or now_ts) < hour_ago:
+                remove(path)
     for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, ".work-progress-*.pulse")):
         sid = os.path.basename(path)[len(".work-progress-"):-len(".pulse")]
         if not os.path.exists(work_progress_path(sid) or "") and (_wp_mtime(path) or now_ts) < hour_ago:

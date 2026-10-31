@@ -55,6 +55,12 @@ from usage_common import (  # noqa: E402
     work_progress_pulse_path, work_progress_view,
 )
 
+try:  # 0.28.0; an older usage_common.py beside this script simply has no activity row
+    from usage_common import work_activity_line  # noqa: E402
+except ImportError:
+    def work_activity_line(session_id, now, transcript_path=None):
+        return ""
+
 try:
     import fcntl
 except ImportError:  # Windows: writes stay atomic, only the cross-process lock is lost
@@ -475,6 +481,13 @@ def cmd_status(args, sid, now_ts, parser):
         print(fmt_hands_off(hands_off, now_ts, color=cli_color(), ascii_only=work_progress_ascii_default()))
     if not state:
         print(problem)
+        # The automatic activity row (0.28.0), which the status line draws
+        # while no bar is set: shown here too, so `status` matches the screen.
+        activity = work_activity_line(sid, datetime.fromtimestamp(now_ts, timezone.utc))
+        if activity:
+            if not cli_color():
+                activity = re.sub("\033\\[[0-9;]*m", "", activity)
+            print(f"  activity {activity}")
         return 0
     view = view_of(state, now_ts)
     print("\n".join(status_lines(view, cli_color(), work_progress_ascii_default())))

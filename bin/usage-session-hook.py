@@ -61,6 +61,26 @@ def resume_note(payload):
     return note
 
 
+PROGRESS_HINT = (
+    "Work progress bar: for a task with several steps or longer than about 20 minutes, "
+    "put a bar on the status line at the start with "
+    "`python3 ~/.claude/scripts/work-progress.py set \"<task>\" --steps \"a,b,c\" --eta 30m` "
+    "(honest steps and estimate), run `... step <name>` in the same turn each step finishes "
+    "and `... clear` once the work is delivered; without one, the status line shows an "
+    "automatic activity row."
+)
+
+
+def progress_hint():
+    """One line telling the session the work progress bar exists and how to
+    put it up (0.28.0), so a long task gets named steps and an estimate on
+    every machine, not only where someone wrote it into a CLAUDE.md.
+    CLAUDE_USAGE_PROGRESS_HINT=0 leaves it out."""
+    if os.environ.get("CLAUDE_USAGE_PROGRESS_HINT", "1").strip() == "0":
+        return None
+    return PROGRESS_HINT
+
+
 def main():
     now = datetime.now(timezone.utc)
     payload = read_payload()
@@ -117,6 +137,10 @@ def main():
     note = resume_note(payload)
     if note:
         context += " | " + note
+
+    hint = progress_hint()
+    if hint:
+        context += " | " + hint
 
     print(json.dumps({
         "hookSpecificOutput": {

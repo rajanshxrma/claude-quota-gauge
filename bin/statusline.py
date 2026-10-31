@@ -44,10 +44,13 @@ built from real content + `right_align()`, both needs no _SOLO_ANCHOR at all
 by Claude Code's per-line trim -- see usage_common.py -- and neither line
 here is solo anymore).
 
-A third line appears only while this session has a work progress bar set
-(bin/work-progress.py -- see work_progress_line() in usage_common.py). The
-same line-gap cost is why it isn't there otherwise: a session with no bar
-pays one os.path.exists() for it and gets exactly the two lines above. It's
+A third line appears while this session has a work progress bar set
+(bin/work-progress.py -- see work_progress_line() in usage_common.py), and,
+since 0.28.0, while a session with no bar is in a turn using tools: the
+automatic activity row, drawn from what bin/work-activity-hook.py records
+(see work_activity_line()). The same line-gap cost is why it isn't there
+otherwise: an idle session with no bar pays two os.path.exists() calls for
+it and gets exactly the two lines above. It's
 drawn in-process like the ultracode indicator, so it adds no subprocess.
 Since 0.23.0 the row is live (clock in seconds, a fill creeping through the
 running step, a pulse while the session or its agents are writing); the

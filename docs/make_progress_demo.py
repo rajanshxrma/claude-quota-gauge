@@ -5,8 +5,10 @@
     python3 docs/make_progress_demo.py preview.png # one still, all frames stacked
 
 Each frame shows the same bar on a light terminal and on a dark one, so a
-change to the colours is judged on both before it ships. The last frame adds
-the row of other sessions' bars (0.27.0) under this session's own. Needs Pillow
+change to the colours is judged on both before it ships. Then a frame adds
+the row of other sessions' bars (0.27.0) under this session's own, and the
+last three show the automatic activity row (0.28.0) a session gets with no
+bar set: a tool running, the quiet mark, and the finished turn. Needs Pillow
 (`pip install pillow`); nothing else in the repo does.
 """
 import os
@@ -64,7 +66,7 @@ def spans(line, theme):
     return out
 
 
-def frame(view, caption, pulse=None, size=15, width=1180, others=None):
+def frame(view, caption, pulse=None, size=15, width=1180, others=None, activity=None):
     regular, pad, row = font(size), 18, size + 14
     image = Image.new("RGB", (width, pad * 2 + row * 6 + 10), (255, 255, 255))
     draw = ImageDraw.Draw(image)
@@ -75,7 +77,10 @@ def frame(view, caption, pulse=None, size=15, width=1180, others=None):
         draw.rectangle([0, y, width, y + height], fill=THEMES[theme]["bg"])
         draw.text((pad, y + 8), f"{caption}  ·  {theme} terminal", font=font(size - 3),
                   fill=THEMES[theme]["dim"])
-        lines = [uc.fmt_work_progress(view, columns=140, live=True, pulse=pulse)]
+        if activity is not None:
+            lines = [uc.fmt_work_activity(activity, columns=140, live=True, pulse=pulse)]
+        else:
+            lines = [uc.fmt_work_progress(view, columns=140, live=True, pulse=pulse)]
         if others:
             lines.append(uc.fmt_work_progress_others(others, columns=140))
         for n, line in enumerate(lines, start=1):
@@ -130,11 +135,29 @@ def other_sessions():
     return out
 
 
+def activity_views():
+    """The automatic activity row: no bar set, drawn from the session's
+    own tool calls."""
+    now = time.time()
+
+    def at(minutes, calls, flight, last, quiet=0, stopped=None):
+        rec = {"session": "demo", "started_at": now, "calls": calls,
+               "stopped_at": now + stopped * 60 if stopped is not None else None,
+               "updated_at": now + (minutes - quiet) * 60, "last_tool": last,
+               "in_flight": [(now + (minutes - quiet) * 60, flight)] if flight else [],
+               "transcript": None}
+        return uc.work_activity_view(rec, datetime.fromtimestamp(now + minutes * 60, timezone.utc))
+    return [(at(12, 48, "Bash", "Edit"), "no bar set: the automatic activity row, a tool running", "◐"),
+            (at(41, 63, None, "Bash", quiet=21), "the same row when nothing has moved for 21 minutes", None),
+            (at(44, 71, None, "Edit", stopped=44), "the turn ended", None)]
+
+
 def main():
     frames = [frame(view, caption, pulse) for view, caption, pulse in views()]
     running = views()[5]
     frames.append(frame(running[0], "other sessions' bars, on the row under this one", running[2],
                         others=other_sessions()))
+    frames += [frame(None, caption, pulse, activity=view) for view, caption, pulse in activity_views()]
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "progress-demo.gif")
     if target.endswith(".png"):
         sheet = Image.new("RGB", (frames[0].width, sum(f.height + 6 for f in frames)), (255, 255, 255))
@@ -144,7 +167,7 @@ def main():
         sheet.save(target)
     else:
         # The three live frames tick at the status line's own 2 second pace.
-        durations = [2200, 1000, 1000, 1000, 2200, 2200, 2200, 2200, 3000]
+        durations = [2200, 1000, 1000, 1000, 2200, 2200, 2200, 2200, 3000, 2600, 2600, 2600]
         frames[0].save(target, save_all=True, append_images=frames[1:], duration=durations, loop=0)
     print("wrote", target)
 

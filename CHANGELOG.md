@@ -4,6 +4,56 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.28.0] - 2026-10-31
+
+Sat 31 Oct 2026.
+
+### Added
+- **The progress line shows every session's work by itself.** Until now the
+  third line appeared only after something ran `work-progress.py set` for
+  the session, and on a fresh install nothing does, so the line stayed out
+  of sight unless you asked a session for a bar. Now a session with no bar
+  gets an automatic activity row while it works:
+  `working · 12m 05s in · 48 calls · ▸ Bash ◐` (time since the turn's
+  first tool call, tool calls so far, the tool running now or `last Edit`),
+  in the same calm hue as a bar, with the same amber `⚠ quiet 21m` mark when
+  nothing has moved, and `last turn · ✓ done in 44m · 71 calls` after the
+  turn ends. It never shows a percentage or a time left. It appears once a
+  turn has used tools for 20 seconds, keeps a finished turn of a minute or
+  more for `CLAUDE_USAGE_PROGRESS_DONE_MIN`, hides under the same 8 hour
+  rule as a bar, and gives way at once to a bar the session sets.
+  - Recorded by `bin/work-activity-hook.py`, which `install.sh` adds async on
+    `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`
+    and `Stop`: standard library only, about 30 ms of its own off the
+    critical path, never blocking a tool call, silent on any error, one
+    small file per session under `~/.claude/scripts/` written atomically
+    under a lock (parallel tool calls all count), removed with the
+    session's other files once the session has ended.
+  - `CLAUDE_USAGE_PROGRESS_AUTO=0` turns the row off and stops the hook
+    from recording. `work-progress.py status` (and `/progress`) shows the
+    activity row when no bar is set.
+  - Upgrading: the daily auto-update brings the new scripts; run
+    `./install.sh` again from your clone once to wire the hook.
+- **Every session is told the bar exists.** The `SessionStart` hook adds one
+  line saying how to put up a bar for a long task
+  (`work-progress.py set "<task>" --steps "a,b,c" --eta 30m`, then `step`,
+  then `clear`), so sessions set a real bar with named steps and an estimate
+  on any machine, not only where a `CLAUDE.md` asks for it.
+  `CLAUDE_USAGE_PROGRESS_HINT=0` leaves the line out.
+- `docs/progress-demo.gif` gains three frames of the activity row, each on a
+  light and a dark terminal.
+
+### Fixed
+- **Running `install.sh` again adds each hook once.** The check for an
+  existing hook compared the whole command, so the fable-agent hook (whose
+  command ends in `2>/dev/null || true`) was added again on every re-run. It
+  now compares the script each command runs.
+
+Tests: `tests/test_work_activity.py` (37 tests): the fresh-install shape, the
+row in each state, a set bar winning, the switches, the hook under parallel
+calls, out-of-order and oversized payloads, pruning, the session-start line,
+and the installer wiring each hook once.
+
 ## [0.27.0] - 2026-10-21
 
 Wed 21 Oct 2026.

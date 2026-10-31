@@ -75,10 +75,11 @@ if [[ "$REPLY" =~ ^[Yy] ]]; then
     "python3 $SCRIPTS_DIR/fable-agent-posttooluse-hook.py" \
     "python3 $SCRIPTS_DIR/title-collision-prompt-hook.py" \
     "python3 $SCRIPTS_DIR/update-check-session-hook.py" \
-    "python3 $SCRIPTS_DIR/model-switch-hook.py" <<'PYEOF'
+    "python3 $SCRIPTS_DIR/model-switch-hook.py" \
+    "python3 $SCRIPTS_DIR/work-activity-hook.py" <<'PYEOF'
 import json, os, sys
 
-settings_path, statusline_command, hook_command, prompt_hook_command, fable_prompt_hook_command, fable_agent_hook_command, title_collision_hook_command, update_check_hook_command, model_switch_hook_command = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8], sys.argv[9]
+settings_path, statusline_command, hook_command, prompt_hook_command, fable_prompt_hook_command, fable_agent_hook_command, title_collision_hook_command, update_check_hook_command, model_switch_hook_command, work_activity_hook_command = sys.argv[1:11]
 
 settings = {}
 if os.path.exists(settings_path):
@@ -90,7 +91,13 @@ if os.path.exists(settings_path):
 
 
 def normalize(cmd):
-    return os.path.abspath(os.path.expanduser(cmd.split(" ", 1)[-1]))
+    """The script a hook command runs, as an absolute path: the word after
+    the interpreter, so a trailing `2>/dev/null || true` doesn't hide an
+    entry this installer added itself (0.28.0; a re-run used to add the
+    fable-agent hook a second time)."""
+    words = cmd.split()
+    target = words[1] if len(words) > 1 else (words[0] if words else "")
+    return os.path.abspath(os.path.expanduser(target))
 
 
 existing_statusline = settings.get("statusLine", {}).get("command")
@@ -221,6 +228,33 @@ for event, extra in (("PreModelSwitch", {"timeout": 10}), ("PostModelSwitch", {"
     else:
         groups.append({"hooks": [dict({"type": "command", "command": model_switch_hook_command}, **extra)]})
         print(f"  added {event} hook: {model_switch_hook_command}")
+# The automatic activity row (0.28.0): one small async script on the tool and
+# turn events records what the session is doing, so the status line has a
+# third row for every session's work, not only for sessions that set a bar.
+# Async on every event: it never holds up a tool call or a prompt. An older
+# CLI that lacks PostToolUseFailure simply never fires it.
+activity_command = work_activity_hook_command + " 2>/dev/null || true"
+added = []
+for event, matcher in (("UserPromptSubmit", None), ("PreToolUse", "*"), ("PostToolUse", "*"),
+                       ("PostToolUseFailure", "*"), ("Stop", None)):
+    groups = hooks.setdefault(event, [])
+    present = any(
+        h.get("command") and normalize(h["command"]) == normalize(work_activity_hook_command)
+        for group in groups
+        for h in group.get("hooks", [])
+    )
+    if not present:
+        group = {"hooks": [{"type": "command", "command": activity_command, "timeout": 5, "async": True}]}
+        if matcher:
+            group = dict({"matcher": matcher}, **group)
+        groups.append(group)
+        added.append(event)
+if added:
+    print(f"  added the activity hook ({', '.join(added)}): {work_activity_hook_command}")
+    print("  (records each session's tool calls for the automatic activity row; async,")
+    print("  never blocks a tool call; CLAUDE_USAGE_PROGRESS_AUTO=0 turns it off)")
+else:
+    print("  activity hooks already present, left settings.json unchanged")
 print("  (model-switch hooks annotate every switch with live usage; a switch onto the")
 print("  tracked model also triggers recalibration. Blocking is off unless")
 print("  CLAUDE_USAGE_SWITCH_BLOCK_PCT is set -- see config/claude-quota-gauge.env.example)")
@@ -232,6 +266,9 @@ else
   echo "  skipped. Add these to ~/.claude/settings.json yourself:"
   echo '    "statusLine": { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/statusline.py", "refreshInterval": 2 }'
   echo '    "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/usage-session-hook.py", "timeout": 15 } ] } ], { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/update-check-session-hook.py", "timeout": 8 } ] } ], "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/theme-watch-prompt-hook.py", "timeout": 5 } ] } ], { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/fable-stale-prompt-hook.py", "timeout": 5 } ] }, { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/title-collision-prompt-hook.py", "timeout": 10 } ] } ], "PostToolUse": [ { "matcher": "Agent", "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/fable-agent-posttooluse-hook.py", "timeout": 5, "async": true } ] } ], "PreModelSwitch": [ { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/model-switch-hook.py", "timeout": 10 } ] } ], "PostModelSwitch": [ { "hooks": [ { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/model-switch-hook.py", "timeout": 5, "async": true } ] } ] }'
+  echo "  and, for the automatic activity row, this hook on UserPromptSubmit, Stop, and"
+  echo "  (with \"matcher\": \"*\") PreToolUse, PostToolUse and PostToolUseFailure:"
+  echo '    { "type": "command", "command": "python3 '"$SCRIPTS_DIR"'/work-activity-hook.py 2>/dev/null || true", "timeout": 5, "async": true }'
 fi
 
 # --- Optional: pending tracking -------------------------------------------
@@ -303,9 +340,11 @@ echo "    - the 'pending: N' count -- set up above, or any time later"
 echo "    - a background launchd watcher for threshold notifications, and"
 echo "      macOS UI-theme-drift detection (CLAUDE_USAGE_THEME_WATCH=1)"
 echo ""
-echo "  On demand: a work progress bar a session puts up for a long task --"
-echo "  steps, elapsed time, time left -- as a third statusline line while"
-echo "  it's set. /progress <task> in a session sets one up; see README."
+echo "  A third statusline line while a session works: by itself, how long the"
+echo "  turn has been running, its tool calls so far and the tool running now;"
+echo "  and when a session puts up a work progress bar for a long task (each"
+echo "  session is told how at its start, or /progress <task>), the bar instead:"
+echo "  named steps, elapsed time, time left. See README."
 echo ""
 echo "  Also on by default: a once-a-day check for a newer claude-quota-gauge"
 echo "  that auto-applies it and tells you what changed (set"
