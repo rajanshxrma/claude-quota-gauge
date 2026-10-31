@@ -170,7 +170,9 @@ def main():
             f"https://github.com/{REPO_OWNER}/{REPO_NAME}/blob/main/CHANGELOG.md) "
             f"for what changed. Set CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 in "
             f"~/.claude/claude-quota-gauge.env to switch to notify-only instead. "
-            f"Nothing else needed."
+            f"If that CHANGELOG entry says a new hook was added (0.28.0 did: the "
+            f"automatic activity row), run `./install.sh` once in your clone to "
+            f"wire it; everything else is already in place."
         )
     else:
         context = (
