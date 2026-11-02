@@ -201,14 +201,21 @@ class AtomicWriteTest(Home):
 
 class QuietAndStaleTest(Home):
     """Failure 4: a bar untouched for 8 hours vanished even while its
-    session was still working."""
+    session was still working. 0.30.0 bounds that: a bar nobody touches
+    expires after CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS (3) even in a busy
+    session, so with the bound raised the old guarantee still holds."""
 
     def test_a_working_session_keeps_its_bar_with_the_quiet_mark(self):
         self.write_bar("s1", ago_updated=9 * 3600, ago_started=10 * 3600)
         tp = self.transcript("s1", ago=30)
-        row = self.row("s1", transcript=tp)
+        row = self.row("s1", transcript=tp, env={"CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS": "12"})
         self.assertIn("release", row)
         self.assertIn("⚠ quiet 9h", row)
+
+    def test_a_working_session_no_longer_keeps_an_expired_bar(self):
+        self.write_bar("s1", ago_updated=9 * 3600, ago_started=10 * 3600)
+        tp = self.transcript("s1", ago=30)
+        self.assertNotIn("release", self.row("s1", transcript=tp))
 
     def test_a_session_gone_quiet_too_still_hides_it(self):
         self.write_bar("s1", ago_updated=9 * 3600, ago_started=10 * 3600)
@@ -420,7 +427,7 @@ class OtherSessionsTest(Home):
 
     def test_live_means_touched_or_written_in_the_last_two_hours(self):
         self.write_bar("old", label="old bar", ago_updated=3 * 3600, ago_started=4 * 3600)
-        self.write_bar("busy", label="busy bar", ago_updated=3 * 3600, ago_started=4 * 3600,
+        self.write_bar("busy", label="busy bar", ago_updated=150 * 60, ago_started=4 * 3600,
                        transcript=self.transcript("busy", ago=120))
         row = self.rows()[0]
         self.assertIn("busy bar", row)

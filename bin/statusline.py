@@ -48,7 +48,11 @@ A third line appears while this session has a work progress bar set
 (bin/work-progress.py -- see work_progress_line() in usage_common.py), and,
 since 0.28.0, while a session with no bar is in a turn using tools: the
 automatic activity row, drawn from what bin/work-activity-hook.py records
-(see work_activity_line()). The same line-gap cost is why it isn't there
+(see work_activity_line()). Since 0.30.0 a bar nobody has touched expires
+on its own, and with no bar showing the row leads with the current work
+read from live signals, marked "◌": the newest commit of the session's
+repo while it is under 2 hours old, else a long job the gauge knows of
+(see work_fallback_line()). The same line-gap cost is why it isn't there
 otherwise: an idle session with no bar pays two os.path.exists() calls for
 it and gets exactly the two lines above. It's
 drawn in-process like the ultracode indicator, so it adds no subprocess.
@@ -150,6 +154,11 @@ except Exception:
     parsed = {}
 session_id = parsed.get("session_id")
 transcript_path = parsed.get("transcript_path")
+# The session's working directory (0.30.0): with no bar showing, the progress
+# row names the newest commit of the repo the session is in.
+_workspace = parsed.get("workspace") if isinstance(parsed.get("workspace"), dict) else {}
+session_cwd = _workspace.get("current_dir") or parsed.get("cwd")
+session_cwd = session_cwd if isinstance(session_cwd, str) else None
 
 # --no-uc-segment: the ultracode indicator renders on the workload line
 # below instead (styled, next to the swap marker -- per Rajan, 2026-08-08),
@@ -221,8 +230,13 @@ if seg or resume:
 # the session id changes under it.
 try:
     if work_progress_rows is not None:
-        lines.extend(work_progress_rows(session_id, datetime.now(timezone.utc), transcript_path,
-                                        claude_pid=os.getppid()))
+        try:
+            rows = work_progress_rows(session_id, datetime.now(timezone.utc), transcript_path,
+                                      claude_pid=os.getppid(), cwd=session_cwd)
+        except TypeError:  # a usage_common.py from before 0.30.0 beside this file
+            rows = work_progress_rows(session_id, datetime.now(timezone.utc), transcript_path,
+                                      claude_pid=os.getppid())
+        lines.extend(rows)
     else:
         progress = work_progress_line(session_id, datetime.now(timezone.utc), transcript_path)
         if progress:

@@ -1,6 +1,6 @@
 """Shared helpers for the statusline renderer, the SessionStart hook, and the
 background watcher."""
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 # hashlib and statistics are imported where they are used: together they are
 # about half of this module's import time, and every redraw imports it.
 from datetime import datetime, timedelta, timezone
@@ -1984,6 +1984,7 @@ def work_progress_normalize(raw, session_id=None):
         "measured": measured, "started_at": started, "updated_at": updated,
         "last_done_at": last_done, "finished_at": finished_at,
         "eta_at": _wp_time(raw.get("eta_at")), "eta_done": eta_done,
+        "eta_set_at": _wp_time(raw.get("eta_set_at")),
         "quiet_min": quiet_min, "claude_pid": claude_pid, "transcript": transcript,
     }
 
@@ -2005,7 +2006,34 @@ def work_progress_load(session_id):
         return None
 
 
-def work_progress_view(state, now, active=False):
+WP_EXPIRE_ETA_FACTOR = 2  # a bar with an estimate expires after twice that estimate untouched
+WP_EXPIRE_MIN_S = 30 * 60  # ...but never sooner than this
+
+
+def work_progress_expire_after_s(state):
+    """Seconds a bar may go with no `set`, `step`, `note` or `eta` before it
+    expires (0.30.0), or None when expiry is off. A bar is a claim about
+    what a session is doing right now; one nobody has touched for this long
+    is a claim nobody is keeping, whether or not its session is still busy
+    with something else, so it stops being shown and the row derives the
+    current work instead (work_derived_view()).
+
+    CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS (default 3) is the bound for a bar
+    with no estimate; `0` turns expiry off. A bar with an estimate expires
+    after twice that estimate, counted from when it was given, and never
+    sooner than 30 minutes: a 10 minute job left alone for half an hour is
+    over, a 5 hour one is not."""
+    hours = _env_float("CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS", 3)
+    if hours <= 0:
+        return None
+    eta_at = state.get("eta_at")
+    if eta_at is not None:
+        given = state.get("eta_set_at") or state.get("started_at") or eta_at
+        return max(float(WP_EXPIRE_MIN_S), WP_EXPIRE_ETA_FACTOR * max(0.0, eta_at - given))
+    return hours * 3600
+
+
+def work_progress_view(state, now, active=False, alive=None):
     """Everything the bar shows, worked out in one place for the status
     line, `status` and `status --json`, so the three never disagree.
 
@@ -2024,7 +2052,13 @@ def work_progress_view(state, now, active=False):
     last CLAUDE_USAGE_PROGRESS_OTHERS_HOURS. A bar untouched for 8 hours
     hides only when its session has gone quiet too; while the session is
     still working it stays up with its amber quiet mark, which says more
-    than a bar that silently disappears."""
+    than a bar that silently disappears.
+
+    0.30.0: an unfinished bar untouched past work_progress_expire_after_s()
+    is hidden as "expired", however busy its session is, and with
+    `alive=False` (Claude Code's registry says no running process holds
+    the session) as "ended". `alive=None` means unknown, or the caller is
+    the session itself, and hides nothing."""
     now_ts = now.timestamp()
     total, done, measured = state["total"], state["done"], state["measured"]
     started, updated = state["started_at"], state["updated_at"]
@@ -2059,11 +2093,16 @@ def work_progress_view(state, now, active=False):
         quiet_min = _env_float("CLAUDE_USAGE_PROGRESS_QUIET_MIN", 20)
     quiet_after = max(0.0, quiet_min) * 60
     hidden = None
+    expire_after = None if finished else work_progress_expire_after_s(state)
     if since_update > _env_float("CLAUDE_USAGE_PROGRESS_STALE_HOURS", 8) * 3600 and not active:
         hidden = "stale"
     elif finished and now_ts - (state["finished_at"] or updated) > \
             _env_float("CLAUDE_USAGE_PROGRESS_DONE_MIN", 30) * 60:
         hidden = "finished"
+    elif expire_after is not None and since_update > expire_after:
+        hidden = "expired"
+    elif alive is False:
+        hidden = "ended"
 
     def iso(ts):
         return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else None
@@ -2105,6 +2144,7 @@ def work_progress_view(state, now, active=False):
         "quiet_s": secs(since_update), "quiet_after_s": secs(quiet_after),
         "finished": finished,
         "visible": hidden is None, "hidden_reason": hidden,
+        "expire_after_s": secs(expire_after),
         "step_started_at": iso(step_started), "step_expected_s": secs(expected),
         "creep": round(creep, 4),
     }
@@ -2795,21 +2835,276 @@ def work_activity_line(session_id, now, transcript_path=None):
         return ""
 
 
-def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
+# --- The current work, derived (0.30.0) ---------------------------------------
+# A bar only says what a session is doing while someone keeps it current; one
+# left behind went on naming yesterday's work all day. So a bar that nobody
+# has touched expires (work_progress_expire_after_s()), and while no bar is
+# showing, the row names the current work from what can be read right now,
+# in this order:
+#   1. the newest commit of the repo the session is working in, while that
+#      commit is under CLAUDE_USAGE_PROGRESS_COMMIT_HOURS (default 2) old;
+#   2. a long job this session has running that the gauge knows of (an
+#      ultracode run marked with ultracode-mark.py);
+#   3. else the automatic activity row alone, as before.
+# A derived label starts with "◌" ("~" in ASCII) so it can't be taken for a
+# bar a session set. Nothing here keeps a label between redraws: the only
+# thing cached is a commit's time and subject, keyed by its hash, which never
+# changes, so a new commit, a set, a step, a clear or an expiry shows on the
+# very next redraw. CLAUDE_USAGE_PROGRESS_DERIVED=0 turns the derived label
+# off (the activity row stays).
+
+WD_GLYPH = ("◌", "~")
+WD_CACHE_PATH = os.path.join(WORK_PROGRESS_DIR, "work-derived-commits.json")
+WD_CACHE_MAX = 32  # repos remembered; a commit is looked up once per new hash
+_WD_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+
+def work_derived_on():
+    return os.environ.get("CLAUDE_USAGE_PROGRESS_DERIVED", "1").strip() != "0"
+
+
+def git_repo_of(path):
+    """(top, git_dir, common_dir) of the git work tree holding `path`, or
+    None. Only stat()s and one small read for a linked worktree's `.git`
+    file: cheap enough for every redraw, and never runs git."""
+    try:
+        path = os.path.abspath(os.path.expanduser(str(path or "")))
+    except Exception:
+        return None
+    if not path or not os.path.exists(path):
+        return None
+    if not os.path.isdir(path):
+        path = os.path.dirname(path)
+    for _ in range(64):
+        dot = os.path.join(path, ".git")
+        if os.path.isdir(dot):
+            return path, dot, dot
+        if os.path.isfile(dot):
+            try:
+                with open(dot, encoding="utf-8") as f:
+                    line = f.read(4096).strip()
+            except OSError:
+                return None
+            if not line.startswith("gitdir:"):
+                return None
+            git_dir = os.path.normpath(os.path.join(path, line[len("gitdir:"):].strip()))
+            common = git_dir
+            try:
+                with open(os.path.join(git_dir, "commondir"), encoding="utf-8") as f:
+                    common = os.path.normpath(os.path.join(git_dir, f.read().strip()))
+            except OSError:
+                pass
+            return path, git_dir, common
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+    return None
+
+
+def git_head_sha(git_dir, common_dir):
+    """The hash HEAD points at, read from the repository's own files (HEAD,
+    the loose ref, else packed-refs), or None."""
+    try:
+        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8") as f:
+            head = f.read(1024).strip()
+    except OSError:
+        return None
+    if _WD_SHA_RE.match(head):
+        return head
+    if not head.startswith("ref:"):
+        return None
+    ref = head[4:].strip()
+    for base in (git_dir, common_dir):
+        try:
+            with open(os.path.join(base, ref), encoding="utf-8") as f:
+                sha = f.read(128).strip()
+            if _WD_SHA_RE.match(sha):
+                return sha
+        except OSError:
+            continue
+    try:
+        with open(os.path.join(common_dir, "packed-refs"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref and _WD_SHA_RE.match(parts[0]):
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
+def git_head_commit(top, git_dir, common_dir):
+    """{"sha", "time", "subject"} of the newest commit on the checked-out
+    branch, or None (no commits yet, no git, a lookup over 2 seconds).
+    The hash is read from the repository's files on every call; git runs
+    only for a hash not seen before, and what it returns is kept under that
+    hash, which can never mean anything else."""
+    sha = git_head_sha(git_dir, common_dir)
+    if not sha:
+        return None
+    try:
+        with open(WD_CACHE_PATH, encoding="utf-8") as f:
+            cache = json.load(f)
+        if not isinstance(cache, dict):
+            cache = {}
+    except Exception:
+        cache = {}
+    hit = cache.get(top)
+    if isinstance(hit, dict) and hit.get("sha") == sha and isinstance(hit.get("time"), (int, float)):
+        return {"sha": sha, "time": float(hit["time"]), "subject": str(hit.get("subject") or "")}
+    try:
+        out = subprocess.run(["git", "-C", top, "log", "-1", "--format=%ct%x09%s", sha],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=2, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+        when, _, subject = out.stdout.strip().partition("\t")
+        if out.returncode != 0 or not when.isdigit():
+            return None
+    except Exception:
+        return None
+    entry = {"sha": sha, "time": float(when), "subject": subject, "seen": time.time()}
+    cache[top] = entry
+    if len(cache) > WD_CACHE_MAX:
+        keep = sorted(cache.items(), key=lambda kv: (kv[1] or {}).get("seen", 0)
+                      if isinstance(kv[1], dict) else 0)[-WD_CACHE_MAX:]
+        cache = dict(keep)
+    try:
+        import tempfile  # only on a new commit: it is a fifth of this module's import time
+        os.makedirs(WORK_PROGRESS_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=WORK_PROGRESS_DIR, prefix=".work-derived-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+        os.replace(tmp, WD_CACHE_PATH)
+    except Exception:
+        pass
+    return {"sha": sha, "time": float(when), "subject": subject}
+
+
+def _wd_commit_window_s():
+    return max(0.0, _env_float("CLAUDE_USAGE_PROGRESS_COMMIT_HOURS", 2)) * 3600
+
+
+def work_derived_view(session_id, now, cwd=None):
+    """What the session is working on, read from live signals, or None:
+    {"kind": "commit", "repo", "subject", "age_s"} for a fresh commit in
+    the repo the session last worked in (recorded by the activity hook)
+    or its working directory, else {"kind": "job", "name", "reason",
+    "elapsed_s"} for an ultracode run this session marked. Never raises."""
+    try:
+        if not work_derived_on():
+            return None
+        now_ts = now.timestamp()
+        window = _wd_commit_window_s()
+        places = []
+        raw = _wp_read_raw(work_activity_path(session_id) or "") if session_id else None
+        if raw and isinstance(raw.get("repo"), str):
+            places.append(raw["repo"])
+        if cwd:
+            places.append(cwd)
+        seen = set()
+        for place in places:
+            repo = git_repo_of(place)
+            if not repo or repo[0] in seen:
+                continue
+            seen.add(repo[0])
+            commit = git_head_commit(*repo)
+            if commit and -300 <= now_ts - commit["time"] <= window:
+                return {"kind": "commit", "repo": os.path.basename(repo[0]) or repo[0],
+                        "subject": commit["subject"], "age_s": max(0, int(now_ts - commit["time"]))}
+        run = ultracode_state(now)
+        if run and session_id and run.get("session_id") == session_id:
+            return {"kind": "job", "name": "ultracode", "reason": run.get("reason") or "",
+                    "elapsed_s": int(run["elapsed"].total_seconds())}
+    except Exception:
+        return None
+    return None
+
+
+def fmt_work_derived(view, activity="", color=True, ascii_only=False, columns=None):
+    """The derived row: '◌ <repo> · <commit subject> · 12m ago', or
+    '◌ ultracode · <reason> · 40m in', then the activity row's own text
+    when the session is in a turn. Fitted to the terminal: the subject
+    shortens first, then the activity part goes, then the row is cut."""
+    if columns is None:
+        columns = _live_columns()
+    hue, detail, _, label_code = work_progress_palette(work_progress_appearance())
+    ell, sep_raw = ("...", " | ") if ascii_only else ("…", " · ")
+
+    def paint(code, text):
+        return f"\033[{code}m{text}\033[0m" if color and code and text else text
+
+    glyph = WD_GLYPH[1 if ascii_only else 0]
+    sep = paint(detail, sep_raw)
+    if view["kind"] == "commit":
+        name, text = view["repo"], view["subject"]
+        when = f"{fmt_span(view['age_s'])} ago" if view["age_s"] >= 60 else "just now"
+    else:
+        name, text = view["name"], view["reason"]
+        when = f"{fmt_span(view['elapsed_s'])} in"
+    budget = columns - RIGHT_ALIGN_MARGIN if columns else None
+
+    def build(limit, with_activity):
+        pieces = [paint(label_code, f"{glyph} {_wp_trim(name, 24, ell)}")]
+        trimmed = _wp_trim(text, limit, ell)
+        if trimmed:
+            pieces.append(paint(hue, trimmed))
+        pieces.append(paint(hue, when))
+        if with_activity and activity:
+            pieces.append(activity)
+        return sep.join(pieces)
+
+    line = ""
+    for with_activity in ((True, False) if activity else (False,)):
+        for limit in (72, 48, 28, 16):
+            line = build(limit, with_activity)
+            if budget is None or _wp_width(line) <= budget:
+                return line
+    return _wp_cut(line, budget, ell)
+
+
+def work_fallback_line(session_id, now, transcript_path=None, cwd=None):
+    """The row while no bar is showing: the derived label (with the activity
+    row after it while the session is in a turn), else the activity row
+    alone, else "". Never raises."""
+    activity = work_activity_line(session_id, now, transcript_path)
+    try:
+        view = work_derived_view(session_id, now, cwd)
+        if not view:
+            return activity
+        return fmt_work_derived(view, activity, color=not work_progress_no_color(),
+                                ascii_only=work_progress_ascii_default())
+    except Exception:
+        return activity
+
+
+def work_progress_alive(state, registry):
+    """Whether a running Claude Code process holds the bar's session (or
+    the process that set it), per the registry claude_sessions() reads;
+    None when that can't be told (no registry, or an empty one)."""
+    if not registry:
+        return None
+    if state.get("session") in registry.values():
+        return True
+    return bool(state.get("claude_pid")) and state["claude_pid"] in registry
+
+
+def _wp_own(session_id, now, transcript_path=None, claude_pid=None, cwd=None):
     """(row, path) for this session's bar: its own file, else a bar its
     Claude Code process set under an earlier id. The row is "" when there
     is no bar or it is meant to be hidden (finished a while ago, or
     untouched for hours in a session gone quiet), and a short
     "progress: ..." when there is a bar it cannot draw. With no bar
     showing, the row is the automatic activity row (0.28.0), when there is
-    one: a bar the session set always wins over it."""
+    one: a bar the session set always wins over it. Since 0.30.0 a bar
+    left untouched expires, and with no bar showing the row leads with the
+    current work derived from live signals (work_fallback_line())."""
     color, ascii_only = not work_progress_no_color(), False
     path = work_progress_path(session_id)
     owner = session_id
     if not path or not os.path.exists(path):
         alias = work_progress_alias_path(session_id, claude_pid)
         if not alias:
-            return work_activity_line(session_id, now, transcript_path), None
+            return work_fallback_line(session_id, now, transcript_path, cwd), None
         path, owner = alias, (_wp_read_raw(alias) or {}).get("session") or session_id
     try:
         ascii_only = work_progress_ascii_default()
@@ -2825,7 +3120,7 @@ def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
         active = _wp_recent(transcript, now_ts - _wp_window_s()) if transcript else False
         view = work_progress_view(state, now, active=active)
         if not view["visible"]:
-            return work_activity_line(session_id, now, transcript_path), path
+            return work_fallback_line(session_id, now, transcript_path, cwd), path
         live = work_progress_live()
         pulse = None
         if live and not view["finished"] and view["current_step"]:
@@ -2836,7 +3131,7 @@ def _wp_own(session_id, now, transcript_path=None, claude_pid=None):
         return _wp_reason_row(f"couldn't draw the bar ({type(e).__name__})", color, ascii_only), path
 
 
-def work_progress_line(session_id, now, transcript_path=None, claude_pid=None):
+def work_progress_line(session_id, now, transcript_path=None, claude_pid=None, cwd=None):
     """statusline.py's progress row for this session: the bar, "" when
     there is none to show (costs one os.path.exists() when no bar is set
     anywhere), or -- since 0.27.0, instead of a silent "" -- a short
@@ -2844,7 +3139,7 @@ def work_progress_line(session_id, now, transcript_path=None, claude_pid=None):
     `transcript_path` (from the status line's payload) lets the pulse see
     the session's own writes; without it only the tasks folder is seen."""
     try:
-        return _wp_own(session_id, now, transcript_path, claude_pid)[0]
+        return _wp_own(session_id, now, transcript_path, claude_pid, cwd)[0]
     except Exception as e:
         return _wp_reason_row(f"couldn't draw the bar ({type(e).__name__})",
                               not work_progress_no_color())
@@ -2855,14 +3150,16 @@ def work_progress_others(session_id, now, exclude=(), limit=None):
     CLAUDE_USAGE_PROGRESS_OTHERS (default 3; 0 shows none). A session is
     live while its bar was touched, or its transcript written, within the
     last CLAUDE_USAGE_PROGRESS_OTHERS_HOURS (default 2). Bars that are
-    hidden in their own session (finished a while ago) stay hidden here."""
+    hidden in their own session (finished a while ago) stay hidden here.
+    Since 0.30.0 an expired bar is left out, and so is one whose session no
+    running Claude Code process holds (per the registry, when there is one)."""
     if limit is None:
         limit = int(_env_float("CLAUDE_USAGE_PROGRESS_OTHERS", 3))
     if limit <= 0:
         return []
     now_ts, window = now.timestamp(), _wp_window_s()
     own = _WP_SESSION_RE.sub("", str(session_id or ""))[:80]
-    found = []
+    found, registry = [], False  # False: not read yet
     for path in _wp_bar_files():
         name = os.path.basename(path)[len("work-progress-"):-len(".json")]
         if (own and name == own) or path in exclude:
@@ -2878,7 +3175,10 @@ def work_progress_others(session_id, now, exclude=(), limit=None):
         if now_ts - last > window:
             continue
         active = written is not None and now_ts - written <= window
-        view = work_progress_view(state, now, active=active)
+        if registry is False:
+            registry = claude_sessions()
+        view = work_progress_view(state, now, active=active,
+                                  alive=work_progress_alive(state, registry))
         if view["visible"]:
             found.append((last, state["session"], view))
     found.sort(key=lambda item: item[0], reverse=True)
@@ -2922,13 +3222,13 @@ def fmt_work_progress_others(views, color=True, ascii_only=False, columns=None):
     return _wp_cut(row, budget, ell)
 
 
-def work_progress_rows(session_id, now, transcript_path=None, claude_pid=None):
+def work_progress_rows(session_id, now, transcript_path=None, claude_pid=None, cwd=None):
     """Every progress row statusline.py draws, top to bottom: this
     session's own bar (or why it can't be drawn), then the other live
     sessions' bars on one compact row. Never raises."""
     rows, own_path = [], None
     try:
-        row, own_path = _wp_own(session_id, now, transcript_path, claude_pid)
+        row, own_path = _wp_own(session_id, now, transcript_path, claude_pid, cwd)
         if row:
             rows.append(row)
     except Exception as e:
@@ -2993,7 +3293,7 @@ def work_progress_prune(now_ts=None, keep=()):
         if max(_wp_mtime(path) or 0, _wp_mtime(transcript) or 0) < cutoff:
             remove(path)
     hour_ago = now_ts - 3600
-    for pattern in (".work-progress-*.tmp", ".work-activity-*.tmp"):
+    for pattern in (".work-progress-*.tmp", ".work-activity-*.tmp", ".work-derived-*.tmp"):
         for path in glob.glob(os.path.join(WORK_PROGRESS_DIR, pattern)):
             if (_wp_mtime(path) or now_ts) < hour_ago:
                 remove(path)

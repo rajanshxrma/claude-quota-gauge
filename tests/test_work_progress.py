@@ -393,7 +393,12 @@ class FinishedAndStaleTest(ProgressHome):
         self.four_steps({}, ago_started=10 * 3600, ago_updated=9 * 3600)
         self.assertEqual(self.segment(), "")
         self.assertEqual(self.status()["hidden_reason"], "stale")
+        # 0.30.0: past the 8 hour rule, the 3 hour expiry still hides it...
         env = {"CLAUDE_USAGE_PROGRESS_STALE_HOURS": "12"}
+        self.assertEqual(self.segment(env=env), "")
+        self.assertEqual(self.status(env=env)["hidden_reason"], "expired")
+        # ...and with both bounds raised it shows.
+        env["CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS"] = "12"
         self.assertNotEqual(self.segment(env=env), "")
 
 
@@ -431,6 +436,8 @@ class JsonShapeTest(ProgressHome):
         # 0.23.0, for the live row: where the running step began, what a
         # step is expected to take, and how far into it the work is (0-0.9).
         "step_started_at": str, "step_expected_s": int, "creep": float,
+        # 0.30.0: how long the bar may go untouched before it expires.
+        "expire_after_s": int,
     }
 
     def test_status_json_has_a_stable_shape(self):

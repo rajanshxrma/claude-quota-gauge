@@ -33,6 +33,13 @@ tell whether this one is still working. Every write removes the bars of
 sessions that have ended. See usage_common.py (work_progress_*) for how the
 bar is read, when it hides, how the time left is worked out, and what
 counts as a session that has ended.
+
+A bar nobody touches expires on its own (0.30.0): 3 hours after its last
+set, step, note or eta (CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS), or, for a bar
+with an estimate, twice that estimate and never under 30 minutes. The
+status line then names the current work from live signals instead (see
+work_derived_view() in usage_common.py), so a forgotten `clear` can no
+longer leave yesterday's label up. Every command here works as before.
 """
 import argparse
 import contextlib
@@ -60,6 +67,17 @@ try:  # 0.28.0; an older usage_common.py beside this script simply has no activi
 except ImportError:
     def work_activity_line(session_id, now, transcript_path=None):
         return ""
+
+try:  # 0.30.0: the row with no bar showing leads with the derived current work
+    from usage_common import claude_sessions, work_fallback_line, work_progress_alive  # noqa: E402
+except ImportError:
+    claude_sessions = None
+
+    def work_fallback_line(session_id, now, transcript_path=None, cwd=None):
+        return work_activity_line(session_id, now, transcript_path)
+
+    def work_progress_alive(state, registry):
+        return None
 
 try:
     import fcntl
@@ -178,9 +196,18 @@ def active(state, now_ts):
     return bool(transcript) and _wp_recent(transcript, now_ts - _wp_window_s())
 
 
-def view_of(state, now_ts):
+def view_of(state, now_ts, alive=None):
     return work_progress_view(state, datetime.fromtimestamp(now_ts, timezone.utc),
-                              active=active(state, now_ts))
+                              active=active(state, now_ts), alive=alive)
+
+
+def alive_of(state):
+    """Whether a running Claude Code process holds the bar's session (for
+    `status`, which may be asked about another session's bar), else None."""
+    try:
+        return work_progress_alive(state, claude_sessions() if claude_sessions else None)
+    except Exception:
+        return None
 
 
 def read_state(sid):
@@ -253,6 +280,7 @@ def apply_common(args, state, now_ts):
         eta = args.eta_min * 60
     if eta is not None:
         state["eta_at"] = now_ts + eta
+        state["eta_set_at"] = now_ts  # what the bar's expiry counts the estimate from (0.30.0)
         state["eta_done"] = state["done"]  # the steps this estimate already knows about
 
 
@@ -299,11 +327,11 @@ def cmd_set(args, sid, now_ts, parser):
     state = {"session": sid, "label": label, "note": "", "steps": steps, "finished": {},
              "total": total, "done": 0, "measured": 0, "started_at": now_ts,
              "updated_at": now_ts, "last_done_at": None, "finished_at": None,
-             "eta_at": None, "eta_done": None, "quiet_min": args.quiet_min,
+             "eta_at": None, "eta_done": None, "eta_set_at": None, "quiet_min": args.quiet_min,
              "transcript": old.get("transcript") if old else None}
     if replan:
-        for key in ("started_at", "last_done_at", "note", "eta_at", "eta_done"):
-            state[key] = old[key]
+        for key in ("started_at", "last_done_at", "note", "eta_at", "eta_done", "eta_set_at"):
+            state[key] = old.get(key)
         if args.quiet_min is None:
             state["quiet_min"] = old["quiet_min"]
         if steps and old["steps"]:
@@ -379,12 +407,13 @@ def cmd_eta(args, sid, now_ts, parser):
     if not state:
         return soft(problem)
     if args.value.strip().lower() in ("off", "none", "clear"):
-        state["eta_at"] = None
+        state["eta_at"] = state["eta_set_at"] = None
     else:
         try:
             state["eta_at"] = now_ts + duration(args.value)
         except argparse.ArgumentTypeError as e:
             parser.error(str(e))
+        state["eta_set_at"] = now_ts
         state["eta_done"] = state["done"]
     state["updated_at"] = now_ts
     write_state(sid, state)
@@ -456,8 +485,20 @@ def status_lines(view, color, ascii_only):
     if view["note"]:
         row("note", view["note"])
     reason = view["hidden_reason"]
-    shown = ("yes" if not reason else f"no, untouched for {fmt_span(view['quiet_s'])}"
-             if reason == "stale" else "no, finished a while ago")
+    if not reason:
+        shown = "yes"
+        if view.get("expire_after_s") and not view["finished"]:
+            left = max(0, view["expire_after_s"] - view["quiet_s"])
+            shown += f" (expires if untouched for {fmt_span(left)} more)"
+    elif reason == "stale":
+        shown = f"no, untouched for {fmt_span(view['quiet_s'])}"
+    elif reason == "expired":
+        shown = (f"no, expired: untouched for {fmt_span(view['quiet_s'])}"
+                 f" (the limit is {fmt_span(view['expire_after_s'])}); any update brings it back")
+    elif reason == "ended":
+        shown = "no, no running Claude Code session holds it"
+    else:
+        shown = "no, finished a while ago"
     row("shown", shown)
     return lines
 
@@ -479,18 +520,25 @@ def cmd_status(args, sid, now_ts, parser):
     hands_off = hands_off_load(now_ts)
     if hands_off:
         print(fmt_hands_off(hands_off, now_ts, color=cli_color(), ascii_only=work_progress_ascii_default()))
-    if not state:
+    if state:
+        view = view_of(state, now_ts, alive=alive_of(state))
+        print("\n".join(status_lines(view, cli_color(), work_progress_ascii_default())))
+        if view["visible"]:
+            return 0
+    else:
         print(problem)
-        # The automatic activity row (0.28.0), which the status line draws
-        # while no bar is set: shown here too, so `status` matches the screen.
-        activity = work_activity_line(sid, datetime.fromtimestamp(now_ts, timezone.utc))
-        if activity:
-            if not cli_color():
-                activity = re.sub("\033\\[[0-9;]*m", "", activity)
-            print(f"  activity {activity}")
-        return 0
-    view = view_of(state, now_ts)
-    print("\n".join(status_lines(view, cli_color(), work_progress_ascii_default())))
+    # What the status line draws while no bar is showing: the derived current
+    # work (0.30.0) and the automatic activity row (0.28.0), so `status`
+    # matches the screen.
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    instead = work_fallback_line(sid, datetime.fromtimestamp(now_ts, timezone.utc), cwd=cwd)
+    if instead:
+        if not cli_color():
+            instead = re.sub("\033\\[[0-9;]*m", "", instead)
+        print(f"  {'now' if state else 'activity'} {instead}")
     return 0
 
 

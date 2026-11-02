@@ -490,10 +490,20 @@ release 2.4 ████████▒▒░░░░░░ 50% · 2/4 ▸ test
 | last | The latest note, trimmed to fit the terminal |
 
 When the last step finishes, the line turns green and reads
-`✓ done in 1h 42m` for 30 minutes, then hides. A bar nobody has touched for
-8 hours hides too once its session has gone quiet as well, so a session that
-ended mid-task never leaves one on screen; while the session is still
-working, the bar stays up with its amber `quiet` mark instead.
+`✓ done in 1h 42m` for 30 minutes, then hides.
+
+**A bar nobody keeps current expires on its own** (0.30.0). A bar is a claim
+about what the session is doing now, so one left untouched stops being shown,
+even while its session is busy with something else: 3 hours after its last
+`set`, `step`, `note` or `eta` (`CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS`), or, for
+a bar with an estimate, twice that estimate and never under 30 minutes. The
+line then names the current work by itself (see
+[The current work, derived](#the-current-work-derived)), so a forgotten
+`clear` can no longer leave yesterday's job on screen all day. Any update
+brings the bar back at once, `status` says when and why one expired, and a
+bar whose session no running Claude Code holds leaves the other sessions'
+row. Before that, a bar untouched for 8 hours still hides once its session
+has gone quiet as well.
 
 **One bar per session.** Each session has its own bar, which is why a bar
 seen in one session isn't in another; a session that never set one shows its
@@ -539,6 +549,42 @@ version: the daily auto-update brings the hook and wires it for you (see
 `CLAUDE_USAGE_PROGRESS_AUTO=0` turns the activity row off and stops the hook
 from recording.
 
+### The current work, derived
+
+With no bar showing (none set, cleared, or expired), the line leads with the
+current work, read from live signals at every redraw, in this order:
+
+1. **The newest commit of the repo the session works in**, while it is under
+   2 hours old (`CLAUDE_USAGE_PROGRESS_COMMIT_HOURS`). The repo is the one
+   the session last edited a file in or ran a command in (`cd <dir>`,
+   `git -C <dir>`), as the activity hook records it, else the session's
+   working directory.
+2. **A long job this session has running** that the gauge knows of: an
+   [ultracode run](#ultracode-gauge-multi-agent-workflow-runs) marked with
+   `ultracode-mark.py on`.
+3. Else the activity row alone, as above.
+
+```
+◌ my-app · fixed the login redirect · 12m ago · working · 3m 10s in · 14 calls · ▸ Bash ◐
+◌ ultracode · audit of the payments module · 40m in
+```
+
+| Piece | Meaning |
+| --- | --- |
+| `◌` | Derived: the gauge read this, no session set it (`~` with `CLAUDE_USAGE_PROGRESS_ASCII`). A bar a session sets never has it |
+| `my-app · fixed the login redirect` | The repo and its newest commit's subject |
+| `12m ago` / `40m in` | How old the commit is, or how long the job has run |
+| the rest | The activity row, while the session is in a turn |
+
+Nothing is kept between redraws but a commit's time and subject, stored
+under the commit's hash (`~/.claude/scripts/work-derived-commits.json`),
+which can never mean anything else: the hash is read from the repository's
+own files every redraw (git itself runs only for a commit not seen before,
+and never on a redraw that has a bar), so a new commit, a `set`, a `step`, a
+`clear` or an expiry shows on the very next redraw. It costs about 1.5 ms a
+redraw in a repo, nothing outside one. `CLAUDE_USAGE_PROGRESS_DERIVED=0`
+turns the derived label off and leaves the activity row.
+
 ### Other sessions' bars
 
 When other sessions have a bar up, a compact row under this session's own
@@ -570,7 +616,7 @@ break:
 | A shell without `CLAUDE_CODE_SESSION_ID` | `work-progress.py` takes the session from Claude Code's own registry of running sessions (`~/.claude/sessions/<pid>.json`) for the Claude Code process above it |
 | The session id changes under a running session (a cleared or resumed conversation) | The bar follows its Claude Code process: the status line keeps drawing it, and the next command moves it to the new id |
 | A redraw during a write | Writes go through a temporary file and a rename, so a redraw sees the old bar or the new one, never half of one (tested under a stream of writes) |
-| Untouched for 8 hours in a session still working | Stays up with its `quiet` mark (above) |
+| Untouched for 8 hours in a session still working | Stays up with its `quiet` mark (above) until it expires (0.30.0: 3 hours untouched, or twice its estimate); the line then names the current work |
 | A narrow terminal, a long label or step, wide characters (Japanese, emoji) | Widths are measured in terminal columns; past the note and the clock, the label, the step name and the bar shrink in turn, and a row still too wide is cut at the edge, never wrapped |
 | A newline, tab or escape code in a label, step or note | Removed before drawing, so the row stays one clean line |
 | A step name with a comma in it | `set --step "build, then sign" --step ship` (repeat `--step` for each) |
@@ -762,6 +808,9 @@ need — it's loaded automatically, including by the statusline command, the
 | `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly estimate is at or past this % — see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
 | `CLAUDE_USAGE_PROGRESS_QUIET_MIN` | `20` | Minutes without an update before the progress bar shows `⚠ quiet`; `0` turns the mark off — see [Work progress bar](#work-progress-bar) |
 | `CLAUDE_USAGE_PROGRESS_STALE_HOURS` | `8` | Hours untouched before a progress bar hides, once its session has gone quiet too |
+| `CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS` | `3` | Hours untouched before a progress bar without an estimate expires, however busy its session is (one with an estimate: twice it, at least 30 minutes); `0` turns expiry off |
+| `CLAUDE_USAGE_PROGRESS_DERIVED` | `1` (on) | `0` turns off the derived current-work label shown when no bar is up — see [The current work, derived](#the-current-work-derived) |
+| `CLAUDE_USAGE_PROGRESS_COMMIT_HOURS` | `2` | Hours a repo's newest commit counts as the current work |
 | `CLAUDE_USAGE_PROGRESS_DONE_MIN` | `30` | Minutes a finished progress bar stays up with its total time |
 | `CLAUDE_USAGE_PROGRESS_WIDTH` | a tenth of the terminal, 8-20 | Progress bar length in cells |
 | `CLAUDE_USAGE_PROGRESS_ASCII` | unset (off) | Draw the progress bar in ASCII (`[####----]`) for terminals without block characters |

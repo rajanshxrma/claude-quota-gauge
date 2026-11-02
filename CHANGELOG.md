@@ -4,6 +4,54 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.30.0] - 2026-11-02
+
+Mon 2 Nov 2026.
+
+### Added
+- **The work row keeps itself current.** A bar that a session forgot to
+  clear used to stay up for as long as the session kept working, so the
+  row could name yesterday's job all day. Now a bar nobody touches expires:
+  3 hours after its last `set`, `step`, `note` or `eta`
+  (`CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS`, `0` turns it off), or, for a bar
+  with an estimate, twice that estimate and never under 30 minutes. Any
+  update brings it back at once; `status` says when and why it expired.
+  `set`, `step`, `note`, `eta` and `clear` work exactly as before.
+- **With no bar showing, the row names the current work by itself**, read
+  at every redraw and marked `◌` (`~` in ASCII) so it is never taken for a
+  bar a session set: the newest commit of the repo the session works in
+  while it is under 2 hours old (`CLAUDE_USAGE_PROGRESS_COMMIT_HOURS`),
+  else a long job this session has running that the gauge knows of (an
+  ultracode run), else the activity row as before. While the session is in
+  a turn, the activity row follows the label on the same line.
+  `CLAUDE_USAGE_PROGRESS_DERIVED=0` turns the label off.
+  - The repo is the one the session last edited a file in or ran a command
+    in (`cd <dir>`, `git -C <dir>`), which the activity hook now records,
+    else the working directory from the status line's payload.
+  - Nothing keeps a label between redraws. The one cache holds a commit's
+    time and subject under its hash, and HEAD is read from the repository's
+    files every redraw, so a new commit, a set, a step, a clear or an
+    expiry shows on the very next redraw. About 1.5 ms a redraw in a repo.
+
+### Changed
+- The other sessions' row leaves out a bar that has expired, and one whose
+  session no running Claude Code holds (per Claude Code's registry of
+  running sessions, when there is one).
+- A bar untouched for 8 hours in a session still working no longer stays
+  up with its quiet mark: it expires at 3 hours first. Raise
+  `CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS` for the old behaviour.
+
+Tests: `tests/test_self_updating_row.py` (30 tests): a stale bar hidden in
+a busy session, a live bar shown, the estimate bound and its 30 minute
+floor, the environment bound and `0`, `status` on an expired bar and a step
+reviving it, a derived label with no bar (from the working directory, a
+subfolder, the hook's recorded repo, an edit but not a read), a commit too
+old, an ultracode job, a new commit and a clear showing on the next redraw,
+the hash-keyed cache, ASCII, a narrow terminal, the full status line, and
+an ended or expired session's bar leaving the other sessions' row. Three
+earlier tests now stay inside the expiry bound where they test the 8 hour
+rule or the 2 hour window, and `status --json` adds `expire_after_s`.
+
 ## [0.29.0] - 2026-10-31
 
 Sat 31 Oct 2026.
