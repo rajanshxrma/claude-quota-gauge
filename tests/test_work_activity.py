@@ -275,7 +275,10 @@ class ManualBarWinsTest(Home):
         self.shift(started_at=300)
         out = self.wp("status").stdout
         self.assertIn("no progress bar is set for this session", out)
-        self.assertIn("activity working", out)
+        # Run inside a repo the row leads with the repo and its last commit
+        # (0.30.0), so the two words are checked apart.
+        self.assertIn("activity", out)
+        self.assertIn("working", out)
 
 
 class SwitchOffTest(Home):

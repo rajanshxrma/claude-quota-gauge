@@ -1,6 +1,6 @@
 """Shared helpers for the statusline renderer, the SessionStart hook, and the
 background watcher."""
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, time, unicodedata
 # hashlib and statistics are imported where they are used: together they are
 # about half of this module's import time, and every redraw imports it.
 from datetime import datetime, timedelta, timezone
@@ -175,6 +175,114 @@ def _kick_scan(start):
         return False
 
 
+# The real per-model weekly numbers (0.32.0; see usage-oauth-pull.py). The
+# pull runs detached, at most every OAUTH_REFRESH_S seconds, and a render
+# only ever reads the last file it wrote. A reading older than
+# OAUTH_LIVE_MAX_AGE_S (CLAUDE_USAGE_LIVE_MAX_AGE_S, default 30 min), or
+# one whose window has since reset, no longer counts as live and the
+# estimate takes over until the next pull succeeds.
+OAUTH_USAGE_PATH = os.path.expanduser("~/.claude/scripts/usage-oauth.json")
+OAUTH_PULL_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage-oauth-pull.py")
+OAUTH_PULL_LOCK = os.path.expanduser("~/.claude/scripts/usage-oauth.lock")
+OAUTH_REFRESH_S = 300
+
+
+def oauth_pull_enabled():
+    return os.environ.get("CLAUDE_USAGE_OAUTH_PULL", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _oauth_live_max_age():
+    try:
+        return max(60.0, float(os.environ.get("CLAUDE_USAGE_LIVE_MAX_AGE_S", "1800")))
+    except ValueError:
+        return 1800.0
+
+
+def load_oauth_usage():
+    """The last pulled pools file as a dict, or None."""
+    try:
+        with open(OAUTH_USAGE_PATH) as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("pools"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _start_oauth_pull(now_ts):
+    """Starts ONE detached pull when the file is older than OAUTH_REFRESH_S
+    (or missing), under a lock file like the transcript scan's. Returns
+    True when a pull was started. Never raises, never waits."""
+    if not oauth_pull_enabled() or not os.path.exists(OAUTH_PULL_SCRIPT):
+        return False
+    try:
+        if now_ts - os.stat(OAUTH_USAGE_PATH).st_mtime < OAUTH_REFRESH_S:
+            return False
+    except OSError:
+        pass
+    lock = OAUTH_PULL_LOCK
+    try:
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            if now_ts - os.stat(lock).st_mtime < 120:
+                return False
+            os.unlink(lock)
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"pid": os.getpid(), "started_at": now_ts}))
+        # The pull removes the lock itself only indirectly: a lock older
+        # than two minutes is taken over, which also covers a pull that died.
+        subprocess.Popen(
+            [sys.executable, OAUTH_PULL_SCRIPT, "--force"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, start_new_session=True,
+        )
+        return True
+    except Exception:
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+        return False
+
+
+def live_tracked_pool(tracked_model, now):
+    """The tracked model's own real weekly reading when one is live:
+    {"pct", "resets_at", "fetched_at", "display_name", "share", "severity"},
+    else None. Kicks off a detached refresh when the file is stale, so a
+    render that finds nothing live will find something on a later redraw
+    without ever having waited."""
+    now_ts = now.timestamp() if hasattr(now, "timestamp") else float(now)
+    # CLAUDE_USAGE_OAUTH_PULL=0 stops the PULL (the network and the token);
+    # a reading already on disk is still a reading while it is fresh.
+    _start_oauth_pull(now_ts)
+    data = load_oauth_usage()
+    if not data:
+        return None
+    fetched_at = float(data.get("fetched_at") or 0)
+    if now_ts - fetched_at > _oauth_live_max_age():
+        return None
+    want = (tracked_model or "").lower()
+    if not want:
+        return None
+    for key, entry in data["pools"].items():
+        if key in ("five_hour", "seven_day") or not isinstance(entry, dict):
+            continue
+        if want in key or want in str(entry.get("display_name") or "").lower():
+            if entry.get("pct") is None:
+                return None
+            resets_at = entry.get("resets_at")
+            if resets_at is not None and now_ts > float(resets_at):
+                return None  # the window this reading belongs to is over
+            return {"pct": float(entry["pct"]), "resets_at": resets_at, "fetched_at": fetched_at,
+                    "display_name": entry.get("display_name"), "share": entry.get("share"),
+                    "severity": entry.get("severity")}
+    return None
+
+
 def scan_totals(start, now=None, wait=None):
     """(totals, scanned_at) for window `start` from the last finished scan,
     or (None, None) when none has finished yet. With wait (default
@@ -273,7 +381,34 @@ def fable_estimate(now, current_resets_at=None, current_seven_day_pct=None, wait
     calibration, something happened that the local-only projection may not
     have seen (e.g. the tracked model used outside this CLI), so report
     stale immediately rather than keep projecting a number that's already
-    known to be behind reality."""
+    known to be behind reality.
+
+    Since 0.32.0 all of the above is the FALLBACK. The real per-model number
+    is read from Anthropic's own usage endpoint (usage-oauth-pull.py, the
+    same call Claude Code's /usage screen makes) and, while that reading is
+    live (see live_tracked_pool()), it is returned as-is with
+    `source: "live"` -- no calibration needed, never stale, no scan age.
+    The estimate below runs only when no live reading is available (pull
+    disabled, offline, no token, or the account has no pool for the tracked
+    model), and the pull keeps the estimate anchored to the last real
+    reading so that fallback starts from the truth."""
+    tracked_model = os.environ.get("CLAUDE_USAGE_TRACK_MODEL", "fable")
+    live = live_tracked_pool(tracked_model, now)
+    if live is not None:
+        resets_at = live.get("resets_at")
+        if resets_at is None and current_resets_at is not None:
+            resets_at = int(current_resets_at)
+        return {
+            "tracked_model": tracked_model,
+            "stale": False,
+            "pct": live["pct"],
+            "resets_at": int(resets_at) if resets_at is not None else None,
+            "scanned_at": None,
+            "source": "live",
+            "fetched_at": live.get("fetched_at"),
+            "share": live.get("share"),
+        }
+
     if not os.path.exists(FABLE_CAL_PATH):
         return None
     try:
@@ -432,6 +567,7 @@ def fable_estimate(now, current_resets_at=None, current_seven_day_pct=None, wait
         "pct": min(pct, 150),
         "resets_at": int(next_reset.timestamp()),
         "scanned_at": scanned_at,
+        "source": "estimate",
     }
 
 
@@ -1374,12 +1510,49 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 
 def visible_len(s):
-    """Length as it actually renders, ignoring ANSI color escapes -- the
-    workload-gauge segment embeds `\\033[...m` codes (see workload-gauge.py's
-    sc()) that count as characters to len() but draw zero columns, so any
-    right_align() padding against raw len() on colored text comes up short
-    and the right-hand cluster lands well short of the terminal edge."""
-    return len(_ANSI_RE.sub("", s))
+    """Width as it actually renders, in terminal columns: ANSI color escapes
+    draw nothing (the workload-gauge segment embeds `\\033[...m` codes, see
+    workload-gauge.py's sc()), and -- since 0.32.0 -- a wide glyph draws two
+    columns, a combining mark or a variation selector none. The gauge row's
+    `⚡` is East-Asian-wide (U+26A1), as is the hands-off row's `✋`: counted
+    as one column each, right_align() padded one column too far per glyph,
+    and the trailing session id was cut at the terminal edge by exactly
+    that many characters (Rajan's screenshot of 2 Nov 2026)."""
+    width = 0
+    for ch in _ANSI_RE.sub("", s):
+        cat = unicodedata.category(ch)
+        if cat in ("Mn", "Me", "Cf"):
+            continue  # combining marks, ZWJ, variation selectors
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def trim_to_width(s, columns, ellipsis="…"):
+    """`s` cut to at most `columns` rendered columns, ending in `ellipsis`
+    and an ANSI reset so a cut colored segment can't bleed. ANSI escapes
+    are kept intact and never counted. Returns `s` unchanged when it fits."""
+    if columns <= 0:
+        return ""
+    if visible_len(s) <= columns:
+        return s
+    budget = columns - visible_len(ellipsis)
+    out = []
+    i = 0
+    width = 0
+    while i < len(s):
+        m = _ANSI_RE.match(s, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        ch = s[i]
+        w = visible_len(ch)
+        if width + w > budget:
+            break
+        out.append(ch)
+        width += w
+        i += 1
+    return "".join(out).rstrip() + ellipsis + "\033[0m"
 
 
 def right_align(left, right):
@@ -1415,6 +1588,15 @@ def right_align(left, right):
         pad = columns - RIGHT_ALIGN_MARGIN - visible_len(left) - visible_len(right)
         if pad >= 1:
             return left + " " * pad + right
+        # The row would overrun: the right-hand cluster (the session id, the
+        # title chip) is the part that must stay whole, so the left gives
+        # way (0.32.0) -- cut to what is left after the right and two
+        # columns of gap, instead of letting the terminal cut the end.
+        room = columns - RIGHT_ALIGN_MARGIN - visible_len(right) - 2
+        if room >= 8:
+            return trim_to_width(left, room) + "  " + right
+        if visible_len(right) <= columns - RIGHT_ALIGN_MARGIN:
+            return right  # no room for the left at all: the id alone, whole
     return f"{left} | {right}"
 
 
@@ -3419,6 +3601,17 @@ def hands_off_load(now_ts=None, path=None, prune=True):
             raise ValueError("not an object")
         now_ts = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
         until = _hands_off_ts(state.get("until"))
+        if until is None and state.get("minutes") is not None:
+            # A writer that gave the estimate as `minutes` (the CLI's own
+            # flag name) instead of `until` meant the same thing; read it
+            # from `since` (or the file's own time) rather than drop the row.
+            base = _hands_off_ts(state.get("since") or state.get("set_at"))
+            if base is None:
+                base = os.stat(path).st_mtime
+            try:
+                until = base + max(0.0, float(state["minutes"])) * 60
+            except (TypeError, ValueError):
+                until = None
         dead = state.get("pid") is not None and not _hands_off_pid_alive(state.get("pid"))
         if dead or until is None or now_ts > until + HANDS_OFF_STALE_S:
             if prune:

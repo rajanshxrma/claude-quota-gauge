@@ -64,6 +64,7 @@ def run_statusline(payload, args=None, home=None, extra_env=None):
     # this the child encodes to the console codepage (cp1252) and the parent
     # decodes as mojibake, breaking substring assertions on that text.
     env["PYTHONUTF8"] = "1"
+    env["CLAUDE_USAGE_OAUTH_PULL"] = "0"  # never the network or the keychain from a test
     env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
     if extra_env:
         env.update(extra_env)

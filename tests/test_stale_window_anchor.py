@@ -56,6 +56,7 @@ def run_script(script, home, args=None, payload=None):
     env["HOME"] = home
     env["USERPROFILE"] = home
     env["PYTHONUTF8"] = "1"
+    env["CLAUDE_USAGE_OAUTH_PULL"] = "0"  # never the network or the keychain from a test
     env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
     # Count in the call (0.23.0): a redraw otherwise reads the last finished
     # scan and starts a new one detached, and these tests pin the arithmetic

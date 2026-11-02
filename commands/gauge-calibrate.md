@@ -4,6 +4,7 @@ description: Refresh the tracked model's (default Fable) weekly % estimate from 
 
 Do this now, without waiting to be asked -- viewing a settings page has no side effects:
 
+0. Since 0.32.0 the tracked model's weekly % is read live from Anthropic's usage endpoint, so first run `python3 ~/.claude/scripts/usage-oauth-pull.py --force`. If it prints a line for the tracked model (e.g. `fable  80.0%`), the gauge already has the real number and the calibration was re-anchored by that pull: stop here, nothing else to do. Only when it prints no such line (pull disabled, offline, no token, or the account reports no pool for that model) continue with the browser read below.
 1. Use the browser tool to navigate to `https://claude.ai/settings/usage` (open a new tab; get tab context first if needed).
 2. Read the weekly % for whichever model `CLAUDE_USAGE_TRACK_MODEL` is set to (default: `fable`) -- it appears as its own row under "Weekly limits" when the account has a separate pool for that model.
 3. Run: `python3 ~/.claude/scripts/usage-calibrate-fable.py <pct>` with the value you just read.

@@ -4,6 +4,53 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.32.0] - 2026-11-02
+
+### Added
+- **The tracked model's weekly % is now the real number, read live.** Until
+  now Fable's own weekly pool could only be estimated from local token
+  counts against a hand-calibrated cap, because `rate_limits` never carries
+  it; on 2 Nov 2026 that estimate read 109% while the account's real figure
+  was 80%. `bin/usage-oauth-pull.py` now reads Anthropic's own usage
+  endpoint (`/api/oauth/usage`, the call Claude Code's `/usage` screen
+  makes) with the OAuth token Claude Code already holds, in-process and
+  never stored, printed or logged, and writes only percentages, reset
+  times and each scoped pool's share of the weekly budget to
+  `usage-oauth.json`. The pull runs detached at most every five minutes,
+  never on a render; a render reads the last file. While a reading is live
+  (under 30 minutes old and inside its window) it is shown as-is, with
+  `"source": "live"` in `--json`, no calibration needed and never stale.
+  The old estimate remains the fallback (pull off, offline, no token, no
+  pool for that model), and each live reading re-anchors it so the
+  fallback starts from the truth. `CLAUDE_USAGE_OAUTH_PULL=0` turns the
+  pull off; `CLAUDE_USAGE_LIVE_MAX_AGE_S` sets how old a reading may be.
+  Fourteen tests (`tests/test_live_usage.py`), including a scrubbed copy of
+  the real response shape (`tests/fixtures/oauth-usage-2026-11-02.json`).
+
+### Changed
+- **The resume command keeps its place on the right.** 0.31.1 had moved
+  `↳ claude --resume <id>` to the start of the gauge row to stop the id
+  being cut; Rajan wanted it on the right as before, so it is back there,
+  and the cut is fixed at its cause instead (below).
+
+### Fixed
+- **Wide glyphs no longer push the row past the edge.** `visible_len()`
+  counted the gauge row's `⚡` (and the hands-off row's `✋`) as one column
+  when the terminal draws two, so `right_align()` padded one column too far
+  per glyph and the terminal cut exactly that many characters off the end
+  of the session id. Widths are now measured per glyph (East-Asian-wide
+  glyphs two columns, combining marks and variation selectors none), and
+  when a row still cannot fit, the gauge segment on the left gives way with
+  an ellipsis and the id stays whole. Six tests in `tests/test_resume_row.py`.
+- **A hands-off flag written with `minutes` instead of `until` is read, not
+  dropped.** The CLI's own flag is `--minutes`, so a writer using that key
+  in the file meant the same thing; the row now computes `until` from
+  `since` (or the file's time). Reported by the Cobux session on 2 Nov.
+- **`wire_settings.py` no longer writes over an earlier `settings.json.bak`.**
+  When one exists, the new backup is dated instead.
+- A stale test expectation (`tests/test_work_activity.py`) that failed when
+  the suite ran inside a git repository.
+
 ## [0.31.1] - 2026-11-02
 
 ### Fixed

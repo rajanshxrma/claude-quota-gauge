@@ -1,0 +1,63 @@
+{
+ "five_hour": null,
+ "seven_day": {
+  "utilization": 71.0,
+  "resets_at": "2026-11-07T09:00:00.812042+00:00",
+  "limit_dollars": null,
+  "used_dollars": null,
+  "remaining_dollars": null,
+  "locked_reason": null
+ },
+ "seven_day_oauth_apps": null,
+ "seven_day_opus": null,
+ "seven_day_sonnet": null,
+ "seven_day_cowork": null,
+ "seven_day_omelette": null,
+ "extra_usage": {
+  "is_enabled": false,
+  "utilization": null
+ },
+ "limits": [
+  {
+   "kind": "weekly_all",
+   "group": "weekly",
+   "percent": 71,
+   "severity": "normal",
+   "resets_at": "2026-11-07T09:00:00.812042+00:00",
+   "scope": null,
+   "is_active": false
+  },
+  {
+   "kind": "weekly_scoped",
+   "group": "weekly",
+   "percent": 80,
+   "severity": "warning",
+   "resets_at": "2026-11-07T09:00:00.812213+00:00",
+   "scope": {
+    "model": {
+     "id": null,
+     "display_name": "Fable"
+    },
+    "surface": null
+   },
+   "is_active": true
+  }
+ ],
+ "seven_day_breakdown": {
+  "as_of": "2026-11-02T10:41:47+00:00",
+  "rows": [
+   {
+    "key": "claude_code",
+    "display_name": "Claude Code",
+    "percent": 100
+   }
+  ]
+ },
+ "weekly_scoped_shares": [
+  {
+   "limit_index": 1,
+   "used_percent_of_weekly": 40,
+   "allowance_percent_of_weekly": 50
+  }
+ ]
+}

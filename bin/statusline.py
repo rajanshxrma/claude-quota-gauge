@@ -222,13 +222,14 @@ if uc:
 
 resume = f"\033[2m↳ claude --resume {session_id}\033[0m" if session_id else ""
 if seg or resume:
-    # The resume command leads its row (0.31.1). Claude Code cuts a row that
-    # outruns the terminal at its END with an ellipsis, and when the id sat
-    # right-aligned at the far edge a few columns of drift cut the last
-    # characters of the uuid, which made the command uncopyable. Leading the
-    # row, the full id is always intact; only the workload segment's tail can
-    # ever be cut, and only on a terminal narrower than both together.
-    lines.append(right_align(resume, seg) if resume else seg)
+    # The resume command keeps its place on the right (Rajan, 2 Nov 2026:
+    # "make sure the uuid thing maintains its place on the right"). It was
+    # being cut there because the gauge segment's wide glyphs (`⚡`) were
+    # counted as one column each, so the row ran past the edge by that many
+    # characters; visible_len() now measures real columns, and when a row
+    # still cannot fit, right_align() trims the gauge segment on the left
+    # and keeps the id whole (0.32.0).
+    lines.append(right_align(seg, resume) if resume else seg)
 
 # Work progress bar: its own line while this session has one set, then a
 # compact row of the bars other live sessions have up (0.27.0). The parent

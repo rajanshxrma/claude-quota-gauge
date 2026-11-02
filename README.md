@@ -28,15 +28,13 @@ up a work progress bar for a long task, named steps, time elapsed and an
 approximate time left.
 
 If your account also has a separate weekly pool for one model (Fable, on
-Claude Max) that `rate_limits` doesn't break out, there's an optional
-add-on for that too — see [Optional: per-model weekly tracking](#optional-per-model-weekly-tracking-eg-fable).
-It's the one number in this tool that isn't straight from Anthropic's
-backend; it's calibrated by hand against the real settings page once to
-derive a weekly cap, then projected live from local usage against that cap.
-Unlike the two numbers above it, it's an estimate with a real, known blind
-spot (it can't see that model's usage outside this CLI) — it leans hard
-toward reporting itself stale rather than showing a confident wrong number;
-see the section below before relying on it.
+Claude Max) that `rate_limits` doesn't break out, that number is read live
+too, from Anthropic's own usage endpoint with the token Claude Code already
+holds — see [Per-model weekly pool (e.g. Fable)](#per-model-weekly-pool-eg-fable).
+Only when no live reading is available (offline, pull turned off) does the
+gauge fall back to a local estimate, one with a real, known blind spot (it
+can't see that model's usage outside this CLI) that leans hard toward
+reporting itself stale rather than showing a confident wrong number.
 
 ![version](https://img.shields.io/badge/version-0.28.0-informational)
 ![MIT license](https://img.shields.io/badge/license-MIT-blue)
@@ -65,9 +63,9 @@ before asking whether to turn it on (off by default either way). That's it —
 no calibration step, nothing to read off a settings page by hand. Open
 Claude Code and the statusline shows your real 5h/weekly % as soon as it
 first renders, usually within a few seconds. If your account also has its
-own weekly pool for one model (e.g. Fable), see
-[Optional: per-model weekly tracking](#optional-per-model-weekly-tracking-eg-fable)
-for a one-time opt-in step to track that too.
+own weekly pool for one model (e.g. Fable), that row appears on its own
+within the first few renders — see
+[Per-model weekly pool (e.g. Fable)](#per-model-weekly-pool-eg-fable).
 
 ---
 
@@ -228,11 +226,13 @@ latency — the render path is a local file read either way.
 
 ## Resuming a session from the bar
 
-At the start of the workload-gauge line, the session's full resume
+At the right edge of the workload-gauge line, the session's full resume
 command, dimmed and prefixed with `↳` — e.g.
-`↳ claude --resume 71bb780d-80a5-46c3-9cfa-bf3a0e0fa4bc` — with the gauge
-segment right-aligned after it (since 0.31.1; before that the command sat
-at the far edge, where a few columns of drift could cut the end of the id). If a long-running
+`↳ claude --resume 71bb780d-80a5-46c3-9cfa-bf3a0e0fa4bc`. It is never cut:
+widths are measured per glyph (the gauge's `⚡` draws two columns, and
+counting it as one was what used to push the id's last characters off the
+edge), and on a terminal too narrow for both, the gauge segment on the
+left gives way with an ellipsis before the id loses a character. If a long-running
 session gets close to a usage limit, copy the command (skip the `↳`) and
 run it in a fresh terminal window to pick the session back up. It's the
 exact command, not just the bare UUID — `--resume` needs the whole ID, so a
@@ -241,8 +241,8 @@ hand. The dim styling and `↳` mark it as a pointer/reference, distinct from
 the bold session-title chip on the line above.
 
 The chip right-aligns via `right_align()` in `usage_common.py`, and the
-resume row uses the same helper with the command on the left and the gauge
-segment on the right — real content starts each of those lines, so the
+resume row uses the same helper with the gauge segment on the left and the
+command on the right — real content starts each of those lines, so the
 padding sits in the *middle* of the string, never touching either end. That distinction turned out to matter a lot in testing: Claude
 Code's statusline renders through an internal component tree, not a raw
 terminal, and trims each line's own leading/trailing whitespace before
@@ -789,7 +789,9 @@ need — it's loaded automatically, including by the statusline command, the
 | Variable | Default | What it does |
 |---|---|---|
 | `CLAUDE_USAGE_PENDING_FILE` | `./PENDING.md`, then `~/.claude/PENDING.md` | See the PENDING.md convention below |
-| `CLAUDE_USAGE_TRACK_MODEL` | `fable` | Which model gets the optional calibrated weekly tracking — see below |
+| `CLAUDE_USAGE_TRACK_MODEL` | `fable` | Which model's own weekly pool to show — see below |
+| `CLAUDE_USAGE_OAUTH_PULL` | `1` | Read that pool live from Anthropic's usage endpoint (0.32.0); `0` turns the pull off and the gauge estimates instead — see below |
+| `CLAUDE_USAGE_LIVE_MAX_AGE_S` | `1800` | How old (seconds) a live reading may be before the estimate takes over until the next pull |
 | `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` | `12` | Hours a calibration can go unverified before the tracked-model estimate reports stale — see below |
 | `CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` | `2` | Points of *unexplained* weekly-all-models movement (beyond what local usage accounts for) before the estimate reports stale immediately — see below |
 | `CLAUDE_USAGE_ALERT_THRESHOLD` | `85` | % that triggers a desktop notification |
@@ -886,16 +888,59 @@ renders as a third window (`spend: 63% (resets 5d 3h)`) with the same
 caching, fallback, and SessionStart treatment as the 5h/weekly ones; its %
 can run past 100 once the limit is exceeded and is shown as-is.
 
-## Optional: per-model weekly tracking (e.g. Fable)
+## Per-model weekly pool (e.g. Fable)
 
 `rate_limits` only exposes two real numbers: 5-hour and weekly-all-models.
 If your account has its own separate weekly pool for one model — Fable, on
 the Claude Max plan, has its own row on `claude.ai/settings/usage` distinct
-from the shared pool — there's no API for that figure. This add-on fills
-that one gap with a local, cost-weighted projection: one real read off the
-settings page derives a weekly $ cap (`bin/usage-calibrate-fable.py`), and
-`bin/tokens-since.py` then projects live local usage against that fixed cap
-on every render — no browser automation running in the background.
+from the shared pool — that figure never reaches the status line through
+`rate_limits`. Since 0.32.0 the gauge reads it from the same place Claude
+Code's own `/usage` screen does: Anthropic's usage endpoint
+(`GET https://api.anthropic.com/api/oauth/usage`), which reports every
+weekly pool the account has — the shared one and each model-scoped one —
+with its real percentage, reset time, and the scoped pool's share of the
+whole weekly budget.
+
+**How the read works, and what it never does.** `bin/usage-oauth-pull.py`
+reads the OAuth token Claude Code already holds for this machine (the macOS
+keychain item `Claude Code-credentials`, or `~/.claude/.credentials.json`
+elsewhere), uses it for one request inside that process, and never writes,
+prints or logs it; only percentages, reset times and shares land in
+`~/.claude/scripts/usage-oauth.json`. The pull runs detached, at most once
+every five minutes, and never on a render's critical path: a redraw reads
+the last file and, if that is stale, starts one pull in the background
+(one at a time, under a lock file) without waiting for it. Any failure —
+no token, offline, a 401, a changed response — leaves the previous file in
+place and the gauge falls back to the estimate below. The pull is on by
+default; `CLAUDE_USAGE_OAUTH_PULL=0` turns it off entirely. The row then
+reads e.g. `fable: 80% (resets 4d 22h)`, and `--json` says where the number
+came from (`"source": "live"`) along with the pool's share of the weekly
+budget (`"share": {"used_of_weekly": 40, "allowance_of_weekly": 50}`:
+half the week's budget is Fable's, and 40 of those 50 points are used).
+
+A reading counts as live for `CLAUDE_USAGE_LIVE_MAX_AGE_S` seconds (default
+30 minutes) and only inside the window it was read in; past that, or after
+the window resets, the estimate takes over until the next pull succeeds.
+
+**The fallback: a local, cost-weighted projection.** Before 0.32.0 this was
+the only way to show the number at all, and it stays as the fallback: one
+real read derives a weekly cap (`bin/usage-calibrate-fable.py`), and
+`bin/tokens-since.py` projects live local usage against that cap on every
+render. Each successful live pull re-anchors this calibration to the real
+reading (when the two have drifted three points apart, or the anchor is
+six hours old), so the fallback always starts from the truth. Its known
+limitation is unchanged: it only sees usage of the tracked model through
+*this* Claude Code CLI, and quietly falls behind on usage through
+claude.ai web, mobile or another machine — which is exactly why the live
+reading now comes first. When the fallback is the one showing, it keeps
+flagging itself stale rather than showing a confident wrong number: after
+`CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` (default 12h) without re-anchoring,
+or the moment the real weekly-all-models % has moved more than
+`CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` points (default 2) beyond what local
+usage since the anchor accounts for. Staleness looks calm in the bar: the
+last known % stays up, marked `(refreshes next msg!)`, and the explicit
+`stale, run /gauge-calibrate` text appears only when there is no last known
+number at all.
 
 **The count never slows the status line.** A week of transcripts can run
 past a gigabyte, so the redraw doesn't count them itself: it reads the
@@ -911,81 +956,19 @@ old. In the first seconds of a new week, before any count of it has
 finished, the row reads `counting…`. `CLAUDE_USAGE_SCAN_WAIT=1` makes a
 redraw count in place instead, for scripts that need the exact figure.
 
-**Know its real limitation:** the projection only sees usage of the tracked
-model through *this* Claude Code CLI. It's blind to that model used via
-claude.ai web, mobile, or another machine — if a meaningful share of your
-usage happens there, the projected % quietly falls behind the real one
-between calibrations (this is exactly what a real 8%→40% week looked like
-locally: only 8%→16%). It is not a substitute for the real number on the
-settings page, only the closest available estimate between checks of it.
-
-Because of that, it leans hard toward flagging itself stale rather than
-showing a confident wrong number: it reports stale the moment the cap
-hasn't been re-verified in `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` (default
-12h), *or* the moment the real weekly-all-models % (free on every render)
-has moved more than `CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` points (default 2)
-beyond what local usage since the last calibration accounts for. That
-"beyond what local usage accounts for" matters: aggregate movement from
-ordinary CLI usage is fully visible to the projection and proves nothing,
-so it's subtracted out (using an aggregate-pool cap estimated at
-calibration time from the same snapshot) — what's left is precisely the
-"usage happened somewhere this projection can't see" signal, which is why
-the threshold can sit at 2 points without false alarms on heavy CLI days.
-
-In the bar, staleness looks calm, not alarming: the last known % stays up,
-marked `(refreshes next msg!)` — because recalibration is Claude's job now
-(see the hooks below), not a chore the bar needs to assign you. The marker
-names its trigger on purpose: the refresh happens automatically as part of
-your next message to any session, so there's nothing to sit and wait for —
-just keep working. The explicit `stale, run /gauge-calibrate` text appears
-only when there's no last known number to show at all. Likewise, before a cap has ever been derived (e.g.
-right after install), it shows the honest number (`0%`, since that's the
-only way a cap couldn't be derived yet) rather than an error state — same
-principle as the 5-hour/weekly-all numbers never showing a scary
-`unavailable` when a real cached number is already known.
-
-The weekly window itself resets on its own with no browser read needed —
-it advances to the real reset boundary Anthropic reports (the same one the
-weekly-all-models number uses), so the projection naturally zeroes out
-right after a rollover.
-
-You'll rarely need to run the recalibration by hand, and — since v0.10.0 —
-you'll rarely even notice it happening. Three things trigger it, from most
-to least targeted:
-
-1. **Event-driven (the main path):** a `PostToolUse` hook
-   (`bin/fable-agent-posttooluse-hook.py`, matcher `Agent`) fires the moment
-   an Agent-tool call explicitly dispatches `model="fable"` (or whatever
-   `CLAUDE_USAGE_TRACK_MODEL` is set to), marking the estimate for
-   recalibration on the very next prompt. This ties the refresh to *actual
-   usage of the tracked model* rather than a clock, so it doesn't fire at
-   all in sessions that never touch it.
-2. **SessionStart:** if the estimate is already stale by the schedule below
-   when a session opens, that session's first hook tells Claude to
-   recalibrate immediately.
-3. **UserPromptSubmit backstop** (`bin/fable-stale-prompt-hook.py`): catches
-   staleness (from either the event above or the time/drift schedule) that
-   trips *mid-session* — the very next message after that gets the nudge, so
-   a long-running session self-heals without waiting for a new one. Dedup'd
-   per session against the calibration's own identity, so you're told about
-   a given stale episode once, not on every message.
-
-All three are silent by design: a hook-triggered recalibration just writes
-the file with no chat output. The refreshed % is only reported in chat when
-you run `/gauge-calibrate` yourself or ask about usage in that conversation
-— recalibrating is Claude's background housekeeping now, not something that
-should interrupt you every time it happens. Setup, one time (or to trigger
-it yourself):
-
-```bash
-/gauge-calibrate
-```
-
-This drives the browser to `claude.ai/settings/usage`, reads the real %
-for whatever `CLAUDE_USAGE_TRACK_MODEL` is set to (default `fable`), and
-derives the cap from it. A 0% reading can't derive a cap (nothing used yet
-to calibrate against), so it keeps whatever cap is already on file rather
-than discarding it.
+**Recalibrating by hand is now the exception.** `/gauge-calibrate` first
+runs the pull (`usage-oauth-pull.py --force`) and stops there when it
+reports the tracked model's pool, because the pull itself re-anchored the
+calibration; only when nothing live comes back does it drive the browser to
+`claude.ai/settings/usage` and read the % for whatever
+`CLAUDE_USAGE_TRACK_MODEL` is set to (default `fable`). The three silent
+triggers from v0.10.0 still exist for the fallback — a `PostToolUse` hook
+on Agent-tool dispatches of the tracked model
+(`bin/fable-agent-posttooluse-hook.py`), the SessionStart check, and the
+`UserPromptSubmit` backstop (`bin/fable-stale-prompt-hook.py`) — and all
+three stay quiet while the live reading is showing, since nothing is stale
+then. A 0% reading can't derive a cap, so it keeps whatever cap is already
+on file rather than discarding it.
 
 ## Optional: UI theme staleness (macOS only)
 

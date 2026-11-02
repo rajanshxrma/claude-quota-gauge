@@ -323,9 +323,15 @@ def main(argv=None):
     # that stays, next to the once-per-version backup wire() keeps.
     if not args.dry_run and os.path.exists(settings_path):
         try:
-            with open(settings_path) as src, open(settings_path + ".bak", "w") as dst:
+            backup = settings_path + ".bak"
+            if os.path.exists(backup):
+                # An earlier run's backup is someone's way back; keep it and
+                # date this one instead of writing over it (0.32.0).
+                from datetime import datetime as _dt
+                backup = f"{settings_path}.bak-{_dt.now().strftime('%Y-%m-%d-%H%M%S')}"
+            with open(settings_path) as src, open(backup, "w") as dst:
                 dst.write(src.read())
-            print(f"  backed up existing settings to {settings_path}.bak")
+            print(f"  backed up existing settings to {backup}")
         except OSError as e:
             print(f"  could not back up {settings_path} ({e}); left it unchanged")
             return 1
