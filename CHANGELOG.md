@@ -4,6 +4,19 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.31.1] - 2026-11-02
+
+### Fixed
+- **The resume command's id can no longer be cut off.** The row read
+  `↳ claude --resume 069e0394-24a6-4ebd-af8a-49de2a6e3d…` on a terminal
+  whose renderable width ran a few columns short of what the bar padded to,
+  and a shortened id is useless to `--resume`. The command now leads its
+  row and the workload segment right-aligns after it; Claude Code truncates
+  an over-long row at its end, so only the segment's tail can ever be cut.
+  Reported by Rajan on 2 Nov 2026 from a screenshot. Two tests
+  (`tests/test_resume_row.py`) render the bar at 60 and 160 columns and
+  check the full id starts the row.
+
 ## [0.31.0] - 2026-11-02
 
 ### Changed

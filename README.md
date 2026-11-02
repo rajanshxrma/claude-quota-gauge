@@ -228,9 +228,11 @@ latency — the render path is a local file read either way.
 
 ## Resuming a session from the bar
 
-Right-aligned against the workload-gauge line, the session's full resume
+At the start of the workload-gauge line, the session's full resume
 command, dimmed and prefixed with `↳` — e.g.
-`↳ claude --resume 71bb780d-80a5-46c3-9cfa-bf3a0e0fa4bc`. If a long-running
+`↳ claude --resume 71bb780d-80a5-46c3-9cfa-bf3a0e0fa4bc` — with the gauge
+segment right-aligned after it (since 0.31.1; before that the command sat
+at the far edge, where a few columns of drift could cut the end of the id). If a long-running
 session gets close to a usage limit, copy the command (skip the `↳`) and
 run it in a fresh terminal window to pick the session back up. It's the
 exact command, not just the bare UUID — `--resume` needs the whole ID, so a
@@ -238,11 +240,10 @@ shortened prefix won't work, and this way there's nothing to reassemble by
 hand. The dim styling and `↳` mark it as a pointer/reference, distinct from
 the bold session-title chip on the line above.
 
-Both the chip and the resume command right-align via `right_align()` in
-`usage_common.py` — real content (the quota text, the gauge segment)
-already starts each of those lines, so the padding that pushes the chip/
-resume to the far edge sits in the *middle* of the string, never touching
-either end. That distinction turned out to matter a lot in testing: Claude
+The chip right-aligns via `right_align()` in `usage_common.py`, and the
+resume row uses the same helper with the command on the left and the gauge
+segment on the right — real content starts each of those lines, so the
+padding sits in the *middle* of the string, never touching either end. That distinction turned out to matter a lot in testing: Claude
 Code's statusline renders through an internal component tree, not a raw
 terminal, and trims each line's own leading/trailing whitespace before
 display — a *solo* right-aligned line (nothing real before the padding)
