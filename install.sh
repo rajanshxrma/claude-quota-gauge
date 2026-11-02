@@ -163,7 +163,7 @@ echo "  All optional config lives in one place: $ENV_PATH"
 echo "  Full details on every feature: README.md"
 echo "======================================================================"
 
-# The star ask (0.27.0): once per machine, only in a terminal, only when this
-# machine already shows a GitHub account, never starring without a yes. It
+# The star ask (0.27.0, asked of everyone since 0.31.0): once per machine, only in a
+# terminal, one line, never starring without a yes. It
 # stays silent otherwise and never fails the install.
 python3 "$SCRIPTS_DIR/gauge-star.py" ask || true

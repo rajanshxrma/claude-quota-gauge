@@ -106,18 +106,15 @@ or a hook errors out because your network is offline or flaky.
 
 ### A star, asked once
 
-If the gauge is useful, a star on GitHub helps other people find it. The
-gauge asks about that **once per machine**, and only where someone can
-answer: at the end of `./install.sh` in a terminal, in the session after an
-update applies (the session is asked to put the question to you in a
-sentence), or when you type `/gauge-star`. It asks only when the machine
-already shows a GitHub account, read from what's on disk: the GitHub CLI's
-`hosts.yml`, a GitHub entry in your git config, a github.com item in the
-macOS keychain (its presence only; the password is never read), or `gh auth
-status`. The only calls off the machine are the GitHub CLI's own calls to
-GitHub (`gh auth status`, and whether your account has already starred it),
-made only in a terminal or after you typed `/gauge-star`, never from a hook.
-When unsure, it says nothing.
+The gauge asks one question, once per machine, right away: *Star
+claude-quota-gauge on GitHub? One keypress, and it is how the next person
+finds the gauge. [y/N]*. It asks only where someone can answer: at the end of
+`./install.sh` in a terminal, in the first session after an update applies
+(the session is told to put the same y/n to you before anything else), or
+when you type `/gauge-star`. The question needs no account: the only calls off
+the machine are the GitHub CLI's own calls to GitHub (`gh auth status`, and
+whether your account has already starred it), made only in a terminal or
+after you typed `/gauge-star`, never from a hook.
 
 **It never stars anything on its own.** Only a yes stars it: through the
 GitHub CLI when that's signed in, otherwise by opening the repository's page

@@ -117,11 +117,14 @@ class StarHome(unittest.TestCase):
 
 
 class WhenNotToAsk(StarHome):
-    def test_no_github_account_on_this_machine_means_no_question(self):
-        out = self.run_tty("y")
-        self.assertNotIn("[y/N]", out)
-        self.assertFalse(os.path.exists(self.state))
+    def test_asked_without_any_github_account_and_a_yes_opens_the_page(self):
+        out = self.run_tty("y")  # no gh hosts, no git credential, no keychain item
+        self.assertIn("[y/N]", out)
+        self.assertIn("press Star", out)
+        self.assertTrue(any(c.startswith("open https://github.com/rajanshxrma/claude-quota-gauge")
+                            for c in self.calls()))
         self.assertFalse(any("--method" in c for c in self.calls()))
+        self.assertEqual(self.answer(), "yes-opened")
 
     def test_no_terminal_means_no_question_and_it_asks_another_time(self):
         self.gh_signed_in()
@@ -159,8 +162,8 @@ class TheQuestion(StarHome):
             if not os.path.exists(os.path.join(self.home, ".config", "gh")):
                 self.gh_signed_in()
             out = self.run_tty(reply, GH_AUTH_EXIT=0)
-            self.assertIn("If the gauge is useful, a star helps other people find it.", out)
-            self.assertIn("Star rajanshxrma/claude-quota-gauge now? [y/N]", out)
+            self.assertIn("Star claude-quota-gauge on GitHub? One keypress, and it is how the "
+                          "next person finds the gauge. [y/N]", out)
             self.assertIn("It won't ask again.", out)
             self.assertEqual(self.answer(), "no")
         self.assertFalse(any("--method" in c for c in self.calls()))
@@ -183,19 +186,17 @@ class TheQuestion(StarHome):
                             for c in self.calls()))
         self.assertFalse(any("--method" in c for c in self.calls()))
 
-    def test_a_keychain_item_counts_in_a_terminal(self):
-        if sys.platform != "darwin":
-            self.skipTest("macOS keychain")
+    def test_the_question_never_touches_the_keychain(self):
         out = self.run_tty("n", KEYCHAIN_EXIT=0)
         self.assertIn("[y/N]", out)
-        self.assertTrue(any(c == "security find-internet-password -s github.com" for c in self.calls()))
+        self.assertFalse(any(c.startswith("security ") for c in self.calls()))
 
 
 class TheUpdateFlowOffer(StarHome):
     def test_offered_once_with_local_signals_only(self):
         self.gh_signed_in()
         first = self.run_plain("offer", GH_AUTH_EXIT=0)
-        self.assertIn("ask whether to star rajanshxrma/claude-quota-gauge", first.stdout)
+        self.assertIn("Star claude-quota-gauge on GitHub? One keypress", first.stdout)
         self.assertIn("never star without a yes", first.stdout)
         self.assertEqual(self.answer(), "offered")
         self.assertEqual(self.run_plain("offer", GH_AUTH_EXIT=0).stdout, "")
@@ -214,12 +215,15 @@ class TheUpdateFlowOffer(StarHome):
                            env=self.env(), timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         first, second = r.stdout.splitlines()
-        self.assertIn("a star on GitHub helps other people find it", first)
+        self.assertIn("how the next person finds the gauge", first)
         self.assertEqual(second, "''")
 
-    def test_nothing_offered_without_an_account(self):
-        self.assertEqual(self.run_plain("offer", KEYCHAIN_EXIT=0).stdout, "")
-        self.assertFalse(os.path.exists(self.state))
+    def test_offered_without_an_account_too_and_only_once(self):
+        first = self.run_plain("offer", KEYCHAIN_EXIT=0)
+        self.assertIn("y/n", first.stdout)
+        self.assertEqual(self.answer(), "offered")
+        self.assertEqual(self.run_plain("offer").stdout, "")
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

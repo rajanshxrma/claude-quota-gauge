@@ -4,6 +4,21 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.31.0] - 2026-11-02
+
+### Changed
+- **The star ask goes to everyone, right away, in one line.** `install.sh`
+  and the first session after an update now ask every user once, "Star
+  claude-quota-gauge on GitHub? One keypress, and it is how the next person
+  finds the gauge. [y/N]", instead of only the machines that already showed
+  a GitHub account. Everything that made the 0.27.0 ask safe stays: only a
+  yes stars (through the GitHub CLI when it is signed in, otherwise the
+  repository page opens on the Star button), any other key is remembered as
+  a no, nothing asks twice, a machine whose account already starred it is
+  never asked, and no hook or status line ever asks. `/gauge-star` puts the
+  same y/n first, with no preamble. The keychain is no longer consulted at
+  all. Asked for by Rajan on 1 Nov 2026. 12 tests updated.
+
 ## [0.30.0] - 2026-11-02
 
 Mon 2 Nov 2026.
