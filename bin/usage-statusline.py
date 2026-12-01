@@ -43,6 +43,11 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from usage_common import pending_tasks_count, fmt_window, fmt_prompt_cache, load_env_file, version_lt, fable_estimate, fmt_model, fable_stale_elapsed, _cap_max_age, fmt_ultracode, ultracode_readiness, ultracode_state, SCAN_AGE_SHOWN_S, fmt_span_short  # noqa: E402
 
+try:  # 0.33.0; a half-applied update must not take the quota line down
+    from usage_common import free_resets_view, fmt_free_resets_token, free_resets_json, work_progress_no_color  # noqa: E402
+except ImportError:
+    free_resets_view = None
+
 load_env_file()
 
 SCRIPTS = os.path.expanduser("~/.claude/scripts")
@@ -316,6 +321,21 @@ def main():
         }
     else:
         data["tracked_model"] = None
+
+    # Free limit resets (0.33.0): one short token, e.g. `⟲4`, only while at
+    # least one is left; `!` when one expires within 72 hours, `?` when the
+    # reading is over two weeks old. Typed in at calibration time (see
+    # usage-calibrate-fable.py --reset); nothing stored shows nothing.
+    data["free_resets"] = None
+    if free_resets_view is not None:
+        try:
+            fr_view = free_resets_view(now)
+            fr_part = fmt_free_resets_token(fr_view, color=not work_progress_no_color())
+            if fr_part:
+                parts.append(fr_part)
+            data["free_resets"] = free_resets_json(fr_view, now)
+        except Exception:
+            pass
 
     # Prompt cache (v2.1.251+): per-session, so it's rendered straight from
     # this render's payload and deliberately NOT written to the shared

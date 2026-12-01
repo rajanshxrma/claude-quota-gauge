@@ -28,13 +28,25 @@ Anchors the weekly window to Claude Code's real reported reset time (cached
 by the last statusline render in usage-live.json) instead of a guessed
 day/hour/timezone -- no separate reset config to get wrong.
 
-Usage: usage-calibrate-fable.py <weekly_pct_from_claude_ai_settings_usage>
+Usage: usage-calibrate-fable.py [<weekly_pct>] [--reset KIND,COUNT,EXPIRY[,NOTE]]...
+                                [--no-resets] [--as-of ISO] [--show-resets]
+
+Free limit resets (0.33.0): the usage page can also offer free "limit
+resets", each with an expiry; no API carries them, so they are recorded
+here. Each `--reset` is one row of that block, e.g.
+`--reset "weekly,1,2026-12-10T17:00:00-05:00" --reset "Fable,3,2027-03-09"`
+(EXPIRY is an ISO date-time with its zone, or a bare date when the page
+names only a day). Passing any `--reset` replaces the stored list;
+`--no-resets` records that the page shows none; `--as-of` dates the reading
+(default now). Without either, stored resets are left untouched. The % is
+optional when only resets are being recorded. `--show-resets` prints the
+one-line summary /usage shows and exits.
 """
 import sys, os, json, subprocess
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from usage_common import load_env_file  # noqa: E402
+from usage_common import load_env_file, parse_reset_expiry, free_resets_view, fmt_free_resets_line, FREE_RESETS_PATH  # noqa: E402
 
 load_env_file()
 
@@ -44,9 +56,97 @@ CAL_PATH = os.path.join(SCRIPTS, "usage-fable-calibration.json")
 TRACK_MODEL = os.environ.get("CLAUDE_USAGE_TRACK_MODEL", "fable")
 
 
-def main():
-    pct = float(sys.argv[1])
+def parse_args(argv):
+    """(pct or None, resets list or None, as_of or None, show). `resets` is
+    None when the call says nothing about resets, [] for --no-resets."""
+    pct, resets, as_of, show = None, None, None, False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--show-resets":
+            show = True
+        elif arg == "--no-resets":
+            resets = []
+        elif arg in ("--reset", "--as-of"):
+            if i + 1 >= len(argv):
+                raise ValueError(f"{arg} needs a value")
+            i += 1
+            if arg == "--as-of":
+                as_of = argv[i]
+            else:
+                resets = (resets or []) + [parse_reset(argv[i])]
+        elif pct is None and not arg.startswith("--"):
+            pct = float(arg)
+        else:
+            raise ValueError(f"unexpected argument: {arg}")
+        i += 1
+    return pct, resets, as_of, show
 
+
+def parse_reset(spec):
+    """'KIND,COUNT,EXPIRY[,NOTE]' -> one stored entry; refuses anything it
+    can't read rather than store a guess."""
+    fields = [f.strip() for f in spec.split(",", 3)]
+    if len(fields) < 3 or not fields[0]:
+        raise ValueError(f"--reset wants KIND,COUNT,EXPIRY[,NOTE], got {spec!r}")
+    count = int(fields[1])
+    if count < 0:
+        raise ValueError(f"--reset count can't be negative: {spec!r}")
+    when, _ = parse_reset_expiry(fields[2])
+    if when is None:
+        raise ValueError(f"--reset expiry must be an ISO date-time with its zone, or an ISO date: {fields[2]!r}")
+    entry = {"kind": fields[0], "count": count, "expires": fields[2]}
+    if len(fields) > 3 and fields[3]:
+        entry["note"] = fields[3]
+    return entry
+
+
+def write_resets(resets, as_of, now):
+    """Replaces the stored resets (written atomically)."""
+    if as_of:
+        stamp = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("--as-of must carry its zone")
+    else:
+        stamp = now
+    data = {"as_of": stamp.isoformat(), "resets": resets}
+    os.makedirs(os.path.dirname(FREE_RESETS_PATH), exist_ok=True)
+    tmp = FREE_RESETS_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, FREE_RESETS_PATH)
+    return data
+
+
+def main():
+    try:
+        pct, resets, as_of, show = parse_args(sys.argv[1:])
+    except ValueError as e:
+        print(f"usage-calibrate-fable.py: {e}", file=sys.stderr)
+        sys.exit(2)
+    now = datetime.now(timezone.utc)
+    if show:
+        print(fmt_free_resets_line(free_resets_view(now), now)
+              or "Free resets: none recorded (run /gauge-calibrate to read them from the usage page)")
+        return
+    if pct is None and resets is None:
+        print("usage: usage-calibrate-fable.py [<weekly_pct>] [--reset KIND,COUNT,EXPIRY[,NOTE]]... "
+              "[--no-resets] [--as-of ISO] [--show-resets]", file=sys.stderr)
+        sys.exit(2)
+    if resets is not None:
+        try:
+            write_resets(resets, as_of, now)
+        except ValueError as e:
+            print(f"usage-calibrate-fable.py: {e}", file=sys.stderr)
+            sys.exit(2)
+        print(f"Free resets written to {FREE_RESETS_PATH}")
+        print(fmt_free_resets_line(free_resets_view(now), now))
+    if pct is None:
+        return
+    calibrate(pct)
+
+
+def calibrate(pct):
     if not os.path.exists(CACHE_PATH):
         print(
             "No cached rate_limits yet -- open a Claude Code session first so "

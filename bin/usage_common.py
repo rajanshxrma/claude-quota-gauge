@@ -1496,6 +1496,174 @@ def fmt_window(label, pct, resets_at, now, cached=False, note=None):
     return f"{label}: {pct:.0f}%{tail}"
 
 
+# Free limit resets (0.33.0). claude.ai/settings/usage can offer a few free
+# "limit resets" (e.g. one weekly reset and some for a model-scoped pool),
+# each with its own expiry. Neither rate_limits nor the usage endpoint
+# carries them, so they are typed in at calibration time
+# (`usage-calibrate-fable.py --reset ...`) and kept in their own small file:
+# the calibration file is rewritten by every live re-anchor, and nothing on
+# the percentage path reads this one. No file, or no reset left, shows
+# nothing at all.
+FREE_RESETS_PATH = os.path.expanduser("~/.claude/scripts/usage-free-resets.json")
+FREE_RESETS_SOON_S = 72 * 3600  # a reset this close to its expiry is marked
+FREE_RESETS_STALE_DAYS = 14  # past this the reading is shown as "re-check"
+_TZ_SHORT = {"EST": "ET", "EDT": "ET", "CST": "CT", "CDT": "CT",
+             "MST": "MT", "MDT": "MT", "PST": "PT", "PDT": "PT"}
+
+
+def parse_reset_expiry(value):
+    """An expiry as typed: an ISO date-time with its zone, or a bare ISO
+    date (the page sometimes names only a day), which counts until the end
+    of that day in local time. Returns (aware datetime, has_time), or
+    (None, False) when it can't be read -- a naive date-time is refused
+    rather than guessed."""
+    if not isinstance(value, str) or not value.strip():
+        return None, False
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            day = datetime.strptime(text, "%Y-%m-%d")
+            return day.replace(hour=23, minute=59, second=59).astimezone(), False
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None, False
+    if when.tzinfo is None:
+        return None, False
+    return when, True
+
+
+def free_resets_load(path=None):
+    """The stored resets, normalised, or None when there is no readable
+    file. Entries that can't be read are skipped; optional fields (`note`,
+    and the file's `as_of`) may be missing."""
+    path = path or FREE_RESETS_PATH
+    try:
+        with open(path) as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    items = []
+    for entry in raw.get("resets") or []:
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("kind") or "").strip()
+        try:
+            count = int(entry.get("count"))
+        except (TypeError, ValueError):
+            continue
+        if not kind or count < 0:
+            continue
+        note = entry.get("note")
+        items.append({"kind": kind, "count": count, "expires": entry.get("expires"),
+                      "note": str(note).strip() if note else None})
+    return {"as_of": raw.get("as_of"), "resets": items}
+
+
+def free_resets_view(now, state=None):
+    """What is left to show at `now`: resets past their expiry are dropped,
+    `soon` marks any expiring within FREE_RESETS_SOON_S, `stale` marks a
+    reading older than FREE_RESETS_STALE_DAYS (or with no `as_of`). None
+    when nothing is stored."""
+    if state is None:
+        state = free_resets_load()
+    if not state:
+        return None
+    items = []
+    for entry in state.get("resets") or []:
+        when, has_time = parse_reset_expiry(entry.get("expires"))
+        if when is None or entry.get("count", 0) <= 0 or when <= now:
+            continue
+        left = (when - now).total_seconds()
+        items.append(dict(entry, expires_at=when, has_time=has_time, soon=left <= FREE_RESETS_SOON_S))
+    items.sort(key=lambda e: e["expires_at"])
+    as_of = None
+    try:
+        as_of = datetime.fromisoformat(str(state.get("as_of")).replace("Z", "+00:00"))
+        if as_of.tzinfo is None:
+            as_of = None
+    except ValueError:
+        as_of = None
+    stale = as_of is None or (now - as_of) > timedelta(days=FREE_RESETS_STALE_DAYS)
+    return {
+        "total": sum(e["count"] for e in items),
+        "items": items,
+        "soon": any(e["soon"] for e in items),
+        "as_of": as_of,
+        "stale": stale,
+    }
+
+
+def _fmt_reset_day(when, now):
+    """'Thu 10 Dec', with the year only when it isn't this one."""
+    text = f"{when.strftime('%a')} {when.day} {when.strftime('%b')}"
+    return text if when.year == now.year else f"{text} {when.year}"
+
+
+def _fmt_reset_when(when, has_time, now):
+    """An expiry in local time: 'Thu 10 Dec 5:00 PM ET', or the day alone
+    when only a day was given."""
+    local = when.astimezone()
+    if not has_time:
+        return _fmt_reset_day(local, now)
+    hour = local.hour % 12 or 12
+    zone = local.strftime("%Z")
+    zone = _TZ_SHORT.get(zone, zone)
+    return f"{_fmt_reset_day(local, now)} {hour}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}{' ' + zone if zone else ''}"
+
+
+def fmt_free_resets_token(view, color=True):
+    """The status line's one short token, e.g. '⟲4'; '⟲4!' (amber unless
+    NO_COLOR) when one expires within 72 hours, '⟲4?' when the reading is
+    over two weeks old. None when there are none to show."""
+    if not view or view["total"] <= 0:
+        return None
+    mark = "!" if view["soon"] else ("?" if view["stale"] else "")
+    token = f"⟲{view['total']}{mark}"
+    if view["soon"] and color:
+        return f"\033[33m{token}\033[0m"
+    return token
+
+
+def fmt_free_resets_line(view, now):
+    """The one-line summary for /usage, e.g. 'Free resets: 4 (1 weekly, use
+    by Thu 10 Dec 5:00 PM ET; 3 Fable, use by Tue 9 Mar 2027), as of Tue 1
+    Dec'. None when nothing is stored."""
+    if not view:
+        return None
+    as_of = _fmt_reset_day(view["as_of"].astimezone(), now) if view["as_of"] else "an unknown date"
+    tail = f"as of {as_of}, re-check" if view["stale"] else f"as of {as_of}"
+    if view["total"] <= 0:
+        return f"Free resets: none ({tail})"
+    parts = []
+    for e in view["items"]:
+        text = f"{e['count']} {e['kind']}, use by {_fmt_reset_when(e['expires_at'], e['has_time'], now)}"
+        if e["soon"]:
+            left = fmt_delta(e["expires_at"].timestamp(), now)
+            text += f" (expires in {left}!)" if left else ""
+        if e.get("note"):
+            text += f" ({e['note']})"
+        parts.append(text)
+    return f"Free resets: {view['total']} ({'; '.join(parts)}), {tail}"
+
+
+def free_resets_json(view, now):
+    """The same view for `usage-statusline.py --json`; None when nothing is
+    stored."""
+    if not view:
+        return None
+    return {
+        "total": view["total"],
+        "soon": view["soon"],
+        "stale": view["stale"],
+        "as_of": view["as_of"].isoformat() if view["as_of"] else None,
+        "items": [{"kind": e["kind"], "count": e["count"], "expires_at": e["expires_at"].isoformat(),
+                   "soon": e["soon"], "note": e.get("note")} for e in view["items"]],
+        "line": fmt_free_resets_line(view, now),
+    }
+
+
 RIGHT_ALIGN_MARGIN = 4
 # Claude Code's actual renderable row width runs a few columns short of the
 # raw COLUMNS value it reports -- confirmed live: padding to exactly COLUMNS

@@ -4,6 +4,27 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.33.0] - 2026-12-01
+
+### Added
+- **Free limit resets, shown small.** The usage page can offer a few free
+  limit resets (a weekly one, some for a model's own pool), each with an
+  expiry; no API carries them, so they are recorded at calibration time:
+  `usage-calibrate-fable.py --reset "KIND,COUNT,EXPIRY[,NOTE]"` (repeatable;
+  `--no-resets` for none, `--as-of` to date the reading). The % argument is
+  now optional, and a call with only a % leaves the stored resets alone.
+  They live in their own file (`usage-free-resets.json`), so the
+  percentages are worked out exactly as before. The status line shows one
+  token while any are left, `⟲4`, marked `⟲4!` (amber unless `NO_COLOR`)
+  when one expires within 72 hours and `⟲4?` when the reading is over two
+  weeks old; a reset past its expiry drops out on its own, and with none
+  recorded nothing is shown. `--show-resets` prints the one-line summary
+  (`Free resets: 4 (1 weekly, use by Thu 10 Dec 5:00 PM ET; 3 Fable, use by
+  Tue 9 Mar 2027), as of Tue 1 Dec`), and `usage-statusline.py --json`
+  carries it under `free_resets`. `/gauge-calibrate` reads the resets block
+  while it is on the usage page. Twenty-one tests
+  (`tests/test_free_resets.py`).
+
 ## [0.32.0] - 2026-11-02
 
 ### Added

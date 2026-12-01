@@ -957,11 +957,12 @@ finished, the row reads `counting…`. `CLAUDE_USAGE_SCAN_WAIT=1` makes a
 redraw count in place instead, for scripts that need the exact figure.
 
 **Recalibrating by hand is now the exception.** `/gauge-calibrate` first
-runs the pull (`usage-oauth-pull.py --force`) and stops there when it
-reports the tracked model's pool, because the pull itself re-anchored the
-calibration; only when nothing live comes back does it drive the browser to
-`claude.ai/settings/usage` and read the % for whatever
-`CLAUDE_USAGE_TRACK_MODEL` is set to (default `fable`). The three silent
+runs the pull (`usage-oauth-pull.py --force`) and, when it reports the
+tracked model's pool, takes no % from the page, because the pull itself
+re-anchored the calibration (run silently by a hook, it stops there; run by
+you, it still reads the free limit resets below); only when nothing live
+comes back does it read the % for whatever `CLAUDE_USAGE_TRACK_MODEL` is set
+to (default `fable`) off `claude.ai/settings/usage` as well. The three silent
 triggers from v0.10.0 still exist for the fallback — a `PostToolUse` hook
 on Agent-tool dispatches of the tracked model
 (`bin/fable-agent-posttooluse-hook.py`), the SessionStart check, and the
@@ -969,6 +970,40 @@ on Agent-tool dispatches of the tracked model
 three stay quiet while the live reading is showing, since nothing is stale
 then. A 0% reading can't derive a cap, so it keeps whatever cap is already
 on file rather than discarding it.
+
+### Free limit resets
+
+The usage page sometimes offers a few free **limit resets** (for example one
+weekly reset and three for a model's own pool), each with its own expiry.
+Neither `rate_limits` nor the usage endpoint carries them, so the gauge
+keeps what you record and shows it small:
+
+- **The status line** gets one short token while any are left: `⟲4`. It
+  reads `⟲4!` (amber, unless `NO_COLOR` is set) when one expires within 72
+  hours, and `⟲4?` when the reading is over two weeks old. A reset past its
+  expiry drops out of the count on its own. Nothing recorded, or none left,
+  shows nothing at all.
+- **One line on demand:** `usage-calibrate-fable.py --show-resets` prints,
+  e.g. `Free resets: 4 (1 weekly, use by Thu 10 Dec 5:00 PM ET; 3 Fable, use
+  by Tue 9 Mar 2027), as of Tue 1 Dec`, ending `as of <date>, re-check` once
+  the reading is over 14 days old. `usage-statusline.py --json` carries the
+  same data under `free_resets`.
+
+`/gauge-calibrate` reads the resets block while it is on the usage page; to
+record them by hand:
+
+```bash
+python3 ~/.claude/scripts/usage-calibrate-fable.py \
+  --reset "weekly,1,2026-12-10T17:00:00-05:00" --reset "Fable,3,2027-03-09"
+```
+
+Each `--reset` is `KIND,COUNT,EXPIRY[,NOTE]`; the expiry is an ISO date-time
+with its zone, or a bare date when the page names only a day (it then counts
+through the end of that day). Passing any `--reset` replaces the stored list,
+`--no-resets` records that there are none, `--as-of` dates the reading
+(default now), and a call with only a % leaves the stored resets alone. They
+live in `~/.claude/scripts/usage-free-resets.json`, apart from the
+calibration, so nothing about how the percentages are worked out changes.
 
 ## Optional: UI theme staleness (macOS only)
 
