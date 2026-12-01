@@ -36,7 +36,7 @@ gauge fall back to a local estimate, one with a real, known blind spot (it
 can't see that model's usage outside this CLI) that leans hard toward
 reporting itself stale rather than showing a confident wrong number.
 
-![version](https://img.shields.io/badge/version-0.28.0-informational)
+![version](https://img.shields.io/badge/version-0.33.0-informational)
 ![MIT license](https://img.shields.io/badge/license-MIT-blue)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
