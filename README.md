@@ -1,24 +1,24 @@
 # claude-quota-gauge
 
 Your real Claude Max quota %, in your terminal, straight from Claude Code
-itself — no scraping, no stored credentials, no estimating for the two
+itself: no scraping, no stored credentials, no estimating for the two
 numbers Anthropic actually reports.
 
 ![the statusline in a terminal: model + effort, the real 5h / weekly / Fable %, and a pending count, with a bold colored session-title chip right-aligned against it on the same line, and the workload gauge line (compute / io / ram → verdict) beneath it with the dimmed `↳ claude --resume <uuid>` right-aligned against that](docs/demo.gif)
 
 Since Claude Code v2.1.80, the statusline command is fed a `rate_limits`
-field on stdin — the exact 5-hour and weekly used-percentage Anthropic's own
+field on stdin: the exact 5-hour and weekly used-percentage Anthropic's own
 backend reports, refreshed automatically every render. This tool reads that
 field directly, caches it, and surfaces it two ways: in your statusline, and
 injected into every new session's context automatically. Nothing here reads
-your browser, touches an API key, or approximates anything — every number
+your browser, touches an API key, or approximates anything: every number
 shown is the same one `claude.ai/settings/usage` would show you, because
 it's the same data, straight from Claude Code.
 
 The bar carries more than that one line too: a **workload gauge** that
 tells an I/O-bound session apart from a compute-bound one, so you know at a
 glance whether to stack jobs in parallel or run them one at a time. It
-reads the same signals Activity Monitor does — CPU, GPU, RAM/swap — with no
+reads the same signals Activity Monitor does (CPU, GPU, RAM/swap) with no
 `sudo` prompt, and it's kept fresh by a background sampler without ever
 slowing a render. See [Workload gauge](#workload-gauge-io-bound-vs-compute-bound)
 for how to read it. And while a session works, a third line shows
@@ -30,20 +30,19 @@ approximate time left.
 If your account also has a separate weekly pool for one model (Fable, on
 Claude Max) that `rate_limits` doesn't break out, that number is read live
 too, from Anthropic's own usage endpoint with the token Claude Code already
-holds — see [Per-model weekly pool (e.g. Fable)](#per-model-weekly-pool-eg-fable).
+holds: see [Per-model weekly pool (e.g. Fable)](#per-model-weekly-pool-eg-fable).
 Only when no live reading is available (offline, pull turned off) does the
 gauge fall back to a local estimate, one with a real, known blind spot (it
 can't see that model's usage outside this CLI) that leans hard toward
 reporting itself stale rather than showing a confident wrong number.
 
-![version](https://img.shields.io/badge/version-0.33.0-informational)
 ![MIT license](https://img.shields.io/badge/license-MIT-blue)
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 
 ## Requirements
 
-Claude Code **v2.1.80 or newer** (check with `claude --version`) — that's
+Claude Code **v2.1.80 or newer** (check with `claude --version`): that's
 the release where `rate_limits` was added to the statusline payload.
 `install.sh` checks this for you and warns if you're on an older version;
 either way, the statusline itself will say so plainly rather than guess.
@@ -57,14 +56,14 @@ git clone https://github.com/rajanshxrma/claude-quota-gauge && cd claude-quota-g
 
 The installer checks your Claude Code version, wires the statusline and
 hooks into `~/.claude/settings.json` (asking first, and backing up your
-existing settings), and walks you through one optional feature —
-[pending tracking](#the-pendingmd-convention) — explaining what it is
-before asking whether to turn it on (off by default either way). That's it —
+existing settings), and walks you through one optional feature,
+[pending tracking](#the-pendingmd-convention), explaining what it is
+before asking whether to turn it on (off by default either way). That's it:
 no calibration step, nothing to read off a settings page by hand. Open
 Claude Code and the statusline shows your real 5h/weekly % as soon as it
 first renders, usually within a few seconds. If your account also has its
 own weekly pool for one model (e.g. Fable), that row appears on its own
-within the first few renders — see
+within the first few renders: see
 [Per-model weekly pool (e.g. Fable)](#per-model-weekly-pool-eg-fable).
 
 ---
@@ -76,7 +75,7 @@ every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
 
 - **Default: auto-apply.** It re-downloads every `bin/*.py` and
   `commands/*.md` straight from this repo and applies them, then tells you
-  what changed and points at `CHANGELOG.md` — auto-applying is never
+  what changed and points at `CHANGELOG.md`, auto-applying is never
   silent. This is what every install gets for free, no config needed, so a
   fix shipped upstream reaches every existing clone within a day, not only
   the ones someone remembers to `git pull` by hand.
@@ -90,13 +89,13 @@ every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
   only.
 - **Opt-out: notify only.** Set `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0` in
   `~/.claude/claude-quota-gauge.env` and instead you get a one-line
-  heads-up — your version, the available version, and the exact update
-  command (`git pull && ./install.sh` from your clone) — with nothing
+  heads-up, your version, the available version, and the exact update
+  command (`git pull && ./install.sh` from your clone), with nothing
   touched on disk. Reach for this if you'd rather review changes yourself
   before a background hook rewrites files that run with real permissions
   on every prompt.
 
-It pulls from a fixed repo/branch that isn't configurable via env var —
+It pulls from a fixed repo/branch that isn't configurable via env var:
 by design, so a stray misconfiguration can never repoint it at an
 untrusted source. Every network call has a short timeout and fails silent
 on any error; an update check should never be why a session start hangs
@@ -129,18 +128,18 @@ what it sees.
 1. **Claude Code hands the real numbers to the statusline command.** Every
    render, it feeds the statusline command a JSON payload on stdin that
    includes `rate_limits.five_hour.used_percentage` and
-   `rate_limits.seven_day.used_percentage` — Anthropic's own backend
+   `rate_limits.seven_day.used_percentage`: Anthropic's own backend
    figures, not a local approximation. The command is `statusline.py`, a
    thin wrapper that forwards that payload to `usage-statusline.py` (the
    quota line) and appends the [workload gauge](#workload-gauge-io-bound-vs-compute-bound)
    line beneath it, plus a [work progress bar](#work-progress-bar) line while
    the session has one set.
 2. **The script prints the statusline and caches those numbers to disk**
-   (`~/.claude/scripts/usage-live.json`), so other things — the
-   `SessionStart` hook, the background watcher — can read the latest known
+   (`~/.claude/scripts/usage-live.json`), so other things (the
+   `SessionStart` hook, the background watcher) can read the latest known
    real values without needing that stdin payload themselves.
 3. **A `SessionStart` hook injects the cached numbers into every new
-   session's context** automatically. Nothing to run, nothing to trigger —
+   session's context** automatically. Nothing to run, nothing to trigger:
    it's just there.
 4. **An optional `launchd` watcher** re-checks the cache periodically and
    fires a macOS notification when either number crosses a threshold.
@@ -158,27 +157,27 @@ flowchart LR
 ## Model + effort in the bar
 
 Every statusline render also leads with the current session's own active
-model and reasoning effort — e.g. `opusplan→Sonnet 5 (high)` or `Fable 5
-(xhigh/fast)` — read straight from the same stdin payload (`model.id`/
+model and reasoning effort: e.g. `opusplan→Sonnet 5 (high)` or `Fable 5
+(xhigh/fast)`: read straight from the same stdin payload (`model.id`/
 `display_name`, `effort.level`, `fast_mode`). If your `model` setting is
 `opusplan`, that mode alternates the live model between Opus (plan phase)
 and Sonnet (execution); the bar tags it as `opusplan→` on top of whichever
 sub-model is actually live at that render, so the mode stays visible even
 as the underlying model flips. The tag only appears when the live model is
-one opusplan can actually produce (Opus or Sonnet) — a session-level
+one opusplan can actually produce (Opus or Sonnet): a session-level
 `/model` override to anything else takes that session out of opusplan mode,
 and the bar shows the override bare rather than an impossible combination
 like `opusplan→Fable 5`.
 
 Claude Code invokes the statusline command separately per open session, so
 if you have several terminals/tabs open on different models or effort
-levels, each one's bar reflects only its own session — nothing to
+levels, each one's bar reflects only its own session: nothing to
 configure to keep them straight.
 
 ## Session title chip
 
 Right-aligned against the quota line, a bold filled color chip names what
-this session is currently about — e.g. `checkout-flow-fixes` or a
+this session is currently about: e.g. `checkout-flow-fixes` or a
 plain-English title for a less-code-shaped session. Claude Code's own UI
 shows a chip like this, but only intermittently; this reproduces it on the
 one surface that renders every single time.
@@ -186,14 +185,14 @@ one surface that renders every single time.
 The title itself costs nothing extra to compute: Claude Code already
 generates one and re-generates it as a session's task shifts, writing every
 version into that session's own transcript file. This tail-reads the last
-~64KB of that file for the newest one — no LLM call, no extra quota spent,
+~64KB of that file for the newest one: no LLM call, no extra quota spent,
 just data Claude Code was already writing. A hand-set custom title wins if
 you've set one; a session too new to have any title yet falls back to its
 first prompt, then its bare session ID.
 
 The chip's background color is a stable hash of the session ID, so a given
 terminal window keeps the same color for its whole life (surviving
-`claude --resume`) — the point being able to tell several concurrent
+`claude --resume`): the point being able to tell several concurrent
 sessions apart at a glance without reading each one. It's a solid filled
 block rather than colored text specifically so it stays legible in both
 light and dark terminal themes without needing to know which one is active.
@@ -204,7 +203,7 @@ visible when you look back.
 ### Optional: breaking title collisions between sessions
 
 Claude Code's own title generator can land two completely unrelated
-sessions on the identical title — most commonly when both recently ran the
+sessions on the identical title: most commonly when both recently ran the
 same slash command (e.g. several sessions all showing "AFK pre-flight
 check" right after each invoked `/afk`), which defeats the whole point of
 the chip: telling concurrent sessions apart at a glance.
@@ -216,18 +215,18 @@ exactly matches another currently-open session's title (tracked in
 genuine collision, it asks the live Claude Code turn to write one factual
 sentence about what that session is actually doing, then spend a single
 `Agent` dispatch with `model="fable"` to compress that into a short,
-distinctive label — the *only* way to spend against a tracked Fable
+distinctive label: the *only* way to spend against a tracked Fable
 subscription pool rather than pay-per-token API credits, so this can't run
 from a standalone background script. The label is cached
 (`title-disambig-cache.json`, 2-hour freshness window) and the chip prefers
 it over the plain colliding title whenever it's fresh; a cache miss falls
 straight back to the plain title, so nothing here can block a render or add
-latency — the render path is a local file read either way.
+latency: the render path is a local file read either way.
 
 ## Resuming a session from the bar
 
 At the right edge of the workload-gauge line, the session's full resume
-command, dimmed and prefixed with `↳` — e.g.
+command, dimmed and prefixed with `↳`: e.g.
 `↳ claude --resume 71bb780d-80a5-46c3-9cfa-bf3a0e0fa4bc`. It is never cut:
 widths are measured per glyph (the gauge's `⚡` draws two columns, and
 counting it as one was what used to push the id's last characters off the
@@ -235,22 +234,22 @@ edge), and on a terminal too narrow for both, the gauge segment on the
 left gives way with an ellipsis before the id loses a character. If a long-running
 session gets close to a usage limit, copy the command (skip the `↳`) and
 run it in a fresh terminal window to pick the session back up. It's the
-exact command, not just the bare UUID — `--resume` needs the whole ID, so a
+exact command, not just the bare UUID: `--resume` needs the whole ID, so a
 shortened prefix won't work, and this way there's nothing to reassemble by
 hand. The dim styling and `↳` mark it as a pointer/reference, distinct from
 the bold session-title chip on the line above.
 
 The chip right-aligns via `right_align()` in `usage_common.py`, and the
 resume row uses the same helper with the gauge segment on the left and the
-command on the right — real content starts each of those lines, so the
+command on the right: real content starts each of those lines, so the
 padding sits in the *middle* of the string, never touching either end. That distinction turned out to matter a lot in testing: Claude
 Code's statusline renders through an internal component tree, not a raw
 terminal, and trims each line's own leading/trailing whitespace before
-display — a *solo* right-aligned line (nothing real before the padding)
+display, a *solo* right-aligned line (nothing real before the padding)
 would have that padding stripped outright. Keeping the chip and resume
 command paired with real content on their own lines, rather than giving
 either one a line to itself, is what makes plain space-padding work
-reliably here — no cursor-positioning tricks, no anchor characters, no
+reliably here: no cursor-positioning tricks, no anchor characters, no
 per-line trim edge cases to work around.
 
 ## Workload gauge (I/O-bound vs compute-bound)
@@ -262,10 +261,10 @@ a time.
 
 ![the workload gauge full-screen: compute/io/ram gauges, the serialize-vs-parallelize verdict, a CPU/GPU/RAM breakdown, and the top processes eating the machine](docs/workload-demo.gif)
 
-- **I/O-bound** — the bottleneck is waiting on something external (network, a
+- **I/O-bound**: the bottleneck is waiting on something external (network, a
   download, disk, an API, CI, you typing). The chips sit idle, so overlapping
   many such jobs is basically free. Glyph `⇄`, verdict `parallelize`.
-- **Compute-bound** — a chip (CPU or GPU) is pegged near 100% doing math
+- **Compute-bound**: a chip (CPU or GPU) is pegged near 100% doing math
   (training, local inference, video encode, a big compile). A second job just
   splits the same 100%, so these run best one at a time. Glyph `⚙`, verdict
   `serialize·CPU` or `serialize·GPU` naming which chip is the wall.
@@ -277,29 +276,29 @@ A sample line, annotated:
 │      │           │        │          │            │
 │      │           │        │          │            └─ RAM has become the bottleneck (see below)
 │      │           │        │          └─ the verdict + which chip is the wall
-│      │           │        └─ ram gauge — memory pressure (used %)
-│      │           └─ io gauge — how much data is flowing
-│      └─ compute gauge — how pegged the chips are
-└─ class glyph — this is what tells you the kind of workload
+│      │           │        └─ ram gauge: memory pressure (used %)
+│      │           └─ io gauge: how much data is flowing
+│      └─ compute gauge: how pegged the chips are
+└─ class glyph: this is what tells you the kind of workload
 ```
 
 The same elements as a reference:
 
 | Element | Meaning |
 | --- | --- |
-| `⚙` | Class glyph — `⚙` compute-bound · `⇄` I/O-bound · `·` idle · `◐` mixed/not saturated |
-| `compute 99%` | **Compute gauge** — the dominant chip peg, `max(CPU busy, GPU util)`. How hard the chips are actually working. |
-| `io 41%` | **I/O gauge** — disk + network throughput saturation (a soft curve; 40 MB/s reads ~50%). |
-| `ram 76%` | **RAM gauge** — memory pressure as used % (`100 − free`), so it reads the same direction as the other two: high = tight. |
+| `⚙` | Class glyph: `⚙` compute-bound · `⇄` I/O-bound · `·` idle · `◐` mixed/not saturated |
+| `compute 99%` | **Compute gauge**: the dominant chip peg, `max(CPU busy, GPU util)`. How hard the chips are actually working. |
+| `io 41%` | **I/O gauge**: disk + network throughput saturation (a soft curve; 40 MB/s reads ~50%). |
+| `ram 76%` | **RAM gauge**, memory pressure as used % (`100 − free`), so it reads the same direction as the other two: high = tight. |
 | `→ serialize·GPU` | The verdict and the advice that follows. `·GPU`/`·CPU` names the pegged chip. |
-| `⚠swap` | RAM has become the real bottleneck — you're in swap (>1 GB) or under 20% free. Trumps the chip verdict: don't stack big models. This marker fires on top of the `ram` gauge only once memory is actually the problem. |
+| `⚠swap` | RAM has become the real bottleneck: you're in swap (>1 GB) or under 20% free. Trumps the chip verdict: don't stack big models. This marker fires on top of the `ram` gauge only once memory is actually the problem. |
 
-**The number colors are intensity, not class** — green under 50%, yellow 50–79%,
+**The number colors are intensity, not class**: green under 50%, yellow 50–79%,
 red 80%+. So `compute 99%` in red means the chips are slammed; `io 41%` in green
 means I/O is quiet. The glyph and verdict are what tell you *which kind* of
 workload it is.
 
-These are **two independent gauges, not a split that sums to 100** — "how
+These are **two independent gauges, not a split that sums to 100**: "how
 pegged are the chips" and "how much data is flowing" are genuinely separate
 questions, and macOS doesn't expose a true `iowait%`, so faking one number
 would be confidently wrong. The verdict is simply whichever gauge dominates.
@@ -307,7 +306,7 @@ You won't see `idle` unless *both* are low at once; a busy machine is always
 one of the other three.
 
 **How it stays fresh without lagging the bar.** A sample takes about a
-second — far too slow to run on every render. So the render never samples: it
+second: far too slow to run on every render. So the render never samples: it
 reads a cache file instantly. A small background writer (`workload-gauge.py
 --watch-cache`, auto-spawned) re-samples every ~3 seconds to keep that cache
 current, and self-exits after 90 seconds with no session watching, so nothing
@@ -352,7 +351,7 @@ cell out; `CLAUDE_USAGE_PROGRESS_LIVE=0` holds it still;
 `CLAUDE_USAGE_PROGRESS_ASCII=1` draws it as `[#---]35% 2:10`; `NO_COLOR` is
 honoured.
 
-Run it full-screen any time for the detailed view — both gauges, the verdict,
+Run it full-screen any time for the detailed view, both gauges, the verdict,
 CPU/GPU/RAM breakdown, and the top processes eating the machine:
 
 ```bash
@@ -366,24 +365,24 @@ Claude Code sessions can orchestrate multi-agent Workflow runs ("ultracode")
 that burn quota far faster than a normal turn. The bar carries a `uc:`
 segment that answers the two questions that matter about them at a glance:
 
-- **`uc: ON 12m`** — a run is live right now, and for how long. The marker
+- **`uc: ON 12m`**, a run is live right now, and for how long. The marker
   is flipped by `bin/ultracode-mark.py on --reason "<task>"` / `off`, which
   a session (or you) runs around a Workflow launch. It carries a TTL
   (default 4h, `CLAUDE_USAGE_UC_TTL_HOURS`) judged read-side, so a session
   that dies mid-run can never leave the bar claiming a live run forever.
-- **`uc: ok`** / **`uc: wait 2h 59m (week)`** — no run live; instead,
+- **`uc: ok`** / **`uc: wait 2h 59m (week)`**, no run live; instead,
   whether one *typical* run currently fits in every pool's remaining quota,
   and if not, which pool blocks and when that clears. Judged per pool
   against the real cost your own runs have actually measured, once there's
   enough history to trust (see **Real observed cost**, below); until then,
   against rough env-tunable per-pool defaults (see
-  [Configuration](#configuration)) — deliberately coarse, meant to separate
+  [Configuration](#configuration)): deliberately coarse, meant to separate
   "plenty of room" from "about to cap", not to model your exact workflow.
-- **`uc: ok (week thin)`** / **`uc: ok (5h in 8m)`** — still fits, but
+- **`uc: ok (week thin)`** / **`uc: ok (5h in 8m)`**, still fits, but
   worth a second look: see **"Not worth it" signal**, below.
 
 With the combined two-line statusline (`statusline.py`), the indicator
-renders at the end of the **workload line**, next to the swap marker — an
+renders at the end of the **workload line**, next to the swap marker: an
 active run gets the same magenta→purple gradient text Claude Code's own UI
 paints the `ultracode` keyword with, phase-shifted each render so it
 shimmers over time, while the idle verdicts stay dim. Standalone
@@ -398,35 +397,35 @@ shows twice).
 `ultracode-mark.py on` snapshots every pool's % and reset time from the
 live cache the moment a run starts; `off` re-reads the cache and records
 how many points each pool actually moved, appending one entry to a rolling
-history file (`~/.claude/scripts/ultracode-history.json`, last 20 runs) —
+history file (`~/.claude/scripts/ultracode-history.json`, last 20 runs):
 skipping any pool whose window rolled over mid-run, since the delta would
 then reflect the reset, not the run. Once at least 3 clean samples exist
 for a pool, the readiness verdict uses the *median* of the most recent
 ones (a median resists a single outlier run swinging the estimate) instead
-of the static `CLAUDE_USAGE_UC_COST_*` default — so the gauge gets more
+of the static `CLAUDE_USAGE_UC_COST_*` default, so the gauge gets more
 accurate the more runs get properly bracketed with `on`/`off`, and quietly
 degrades back to the static default whenever history is thin or a pool's
-tracked model changes underneath it. Nothing to configure — this just
+tracked model changes underneath it. Nothing to configure: this just
 happens automatically as long as runs are marked.
 
 ### "Not worth it" signal
 
-A run that technically fits can still be a bad idea to start right now —
+A run that technically fits can still be a bad idea to start right now,
 the gauge flags that as `marginal` (never a different verdict; still fully
 "ok," just with a caveat) for two reasons:
 
-- **thin** — the headroom that would remain in a pool *after* one more
+- **thin**: the headroom that would remain in a pool *after* one more
   typical run falls under `CLAUDE_USAGE_UC_MARGIN` (default 10pts).
-- **reset_soon** — a pool that already has meaningful usage on it
+- **reset_soon**: a pool that already has meaningful usage on it
   (`CLAUDE_USAGE_UC_RESET_SOON_PCT`, default 15pts) resets within
-  `CLAUDE_USAGE_UC_RESET_SOON` (default 600s) — an unused pool gains
+  `CLAUDE_USAGE_UC_RESET_SOON` (default 600s): an unused pool gains
   nothing from rolling over early, so it's never flagged for that alone. A
   pool that trips both reasons only reports "thin," the more directly
   actionable of the two.
 
 It shows up as a parenthetical on the statusline (`uc: ok (week thin)`,
 `uc: ok (5h in 8m)`), the same dim, non-escalating styling on the workload
-line, and one extra sentence in the `SessionStart` hook context — the only
+line, and one extra sentence in the `SessionStart` hook context, the only
 place the gauge nudges toward using judgment, since it has no visibility
 into how big the task actually is:
 
@@ -443,7 +442,7 @@ key for other tooling.
 
 Off by default. Setting `CLAUDE_USAGE_UC_AUTO=1` adds one more sentence to
 the injected context: a standing, owner-granted authorization for a session
-to start a Workflow run on its own judgment — no `ultracode` keyword typed —
+to start a Workflow run on its own judgment (no `ultracode` keyword typed)
 but only while the budget verdict is ok, and always flipping the gauge's
 marker so the bar shows the run the whole time it's live. Setting the flag
 *is* the consent, which is exactly why it lives in your own config file and
@@ -453,8 +452,8 @@ own explicit request still overrides).
 
 ## Work progress bar
 
-A session working through something long — a release, a migration, a
-multi-step refactor — can put a progress bar on its own line under the
+A session working through something long (a release, a migration, a
+multi-step refactor) can put a progress bar on its own line under the
 other two, so you can see how far along it is and roughly how long is left
 without asking. The session sets it, marks steps as they finish, and clears
 it at the end.
@@ -479,11 +478,11 @@ release 2.4 ████████▒▒░░░░░░ 50% · 2/4 ▸ test
 | --- | --- |
 | `release 2.4` | The label the task was given |
 | bar, `50%` | Steps finished out of the total. The fill moves in eighths of a cell, so a long count advances smoothly |
-| `▒▒` | The step in progress, filling in a second texture of the same colour as time is spent on it — see [Live while the work runs](#live-while-the-work-runs) |
+| `▒▒` | The step in progress, filling in a second texture of the same colour as time is spent on it: see [Live while the work runs](#live-while-the-work-runs) |
 | `2/4 ▸ test` | 2 of 4 steps done; `test` is the one in progress (named steps only) |
 | `◑` | Turns on every redraw while the session or its agents are writing; rests as `○` when nothing has been written for a minute |
 | `42m 07s in` | Time since the bar was set, to the second |
-| `~35m left` | Approximate time left — see below. `finishing` at the very end; `past estimate` when the stated time has passed before any step finished to measure a pace |
+| `~35m left` | Approximate time left: see below. `finishing` at the very end; `past estimate` when the stated time has passed before any step finished to measure a pace |
 | `⚠ quiet 25m` | Yellow: nothing has updated the bar for 25 minutes. This is how a stalled run shows |
 | last | The latest note, trimmed to fit the terminal |
 
@@ -678,8 +677,8 @@ full weight again, since a fresh estimate already accounts for the pace so
 far. An estimate whose time has passed is dropped rather than counted as
 zero.
 
-The result is rounded to what an estimate can claim — the nearest minute
-under 10 minutes, 5 minutes under an hour, 10 minutes beyond — never goes
+The result is rounded to what an estimate can claim (the nearest minute
+under 10 minutes, 5 minutes under an hour, 10 minutes beyond) never goes
 below zero, and reads `finishing` under 90 seconds. The `~` is there
 because it is an estimate.
 
@@ -695,7 +694,7 @@ really happened:
   mode) grows with the time spent on the current step, measured against
   what a step is expected to take: the measured pace, or else the stated
   estimate shared over the steps left. It stops at nine tenths of the step,
-  so it never reaches the next step's mark — only a finished step moves
+  so it never reaches the next step's mark: only a finished step moves
   the bar there. The percentage and the `2/4` count still count finished
   steps only. With no pace and no estimate there is nothing to measure
   against, and nothing creeps.
@@ -781,47 +780,47 @@ or 30 minutes after its estimate. It costs one file-existence check per render.
 
 `install.sh` copies `config/claude-quota-gauge.env.example` to
 `~/.claude/claude-quota-gauge.env` for you (skipped if either that file or
-the pre-0.7.0 `~/.claude/usage-calibrator.env` already exists — the old
+the pre-0.7.0 `~/.claude/usage-calibrator.env` already exists: the old
 name still works, it's just no longer the default). Uncomment what you
-need — it's loaded automatically, including by the statusline command, the
+need: it's loaded automatically, including by the statusline command, the
 `SessionStart` hook, and `launchd`, none of which see your shell profile.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `CLAUDE_USAGE_PENDING_FILE` | `./PENDING.md`, then `~/.claude/PENDING.md` | See the PENDING.md convention below |
-| `CLAUDE_USAGE_TRACK_MODEL` | `fable` | Which model's own weekly pool to show — see below |
-| `CLAUDE_USAGE_OAUTH_PULL` | `1` | Read that pool live from Anthropic's usage endpoint (0.32.0); `0` turns the pull off and the gauge estimates instead — see below |
+| `CLAUDE_USAGE_TRACK_MODEL` | `fable` | Which model's own weekly pool to show: see below |
+| `CLAUDE_USAGE_OAUTH_PULL` | `1` | Read that pool live from Anthropic's usage endpoint (0.32.0); `0` turns the pull off and the gauge estimates instead: see below |
 | `CLAUDE_USAGE_LIVE_MAX_AGE_S` | `1800` | How old (seconds) a live reading may be before the estimate takes over until the next pull |
-| `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` | `12` | Hours a calibration can go unverified before the tracked-model estimate reports stale — see below |
-| `CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` | `2` | Points of *unexplained* weekly-all-models movement (beyond what local usage accounts for) before the estimate reports stale immediately — see below |
+| `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` | `12` | Hours a calibration can go unverified before the tracked-model estimate reports stale: see below |
+| `CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` | `2` | Points of *unexplained* weekly-all-models movement (beyond what local usage accounts for) before the estimate reports stale immediately: see below |
 | `CLAUDE_USAGE_ALERT_THRESHOLD` | `85` | % that triggers a desktop notification |
-| `CLAUDE_USAGE_THEME_WATCH` | unset (off) | macOS-only: flags UI theme staleness in the background — see below |
-| `CLAUDE_USAGE_UC_COST_5H` | `20` | Points of the 5h pool one typical multi-agent Workflow run is assumed to burn — see the ultracode gauge above |
+| `CLAUDE_USAGE_THEME_WATCH` | unset (off) | macOS-only: flags UI theme staleness in the background, see below |
+| `CLAUDE_USAGE_UC_COST_5H` | `20` | Points of the 5h pool one typical multi-agent Workflow run is assumed to burn: see the ultracode gauge above |
 | `CLAUDE_USAGE_UC_COST_WEEK` | `6` | Same, for the weekly pool |
 | `CLAUDE_USAGE_UC_COST_TRACKED` | `8` | Same, for the tracked model's weekly pool (only if per-model tracking is on) |
 | `CLAUDE_USAGE_UC_BUFFER` | `3` | Reserve points kept free on every pool on top of the assumed cost |
 | `CLAUDE_USAGE_UC_TTL_HOURS` | `4` | Hours before an ultracode active-marker expires on its own |
-| `CLAUDE_USAGE_UC_AUTO` | unset (off) | Standing consent for sessions to self-start Workflow runs — see the ultracode gauge above |
-| `CLAUDE_USAGE_UC_MARGIN` | `10` | Points. Below this much post-run headroom, a pool is flagged `"thin"` — see ["Not worth it" signal](#not-worth-it-signal) |
-| `CLAUDE_USAGE_UC_RESET_SOON` | `600` | Seconds. A pool resetting this soon or sooner is a `"reset_soon"` candidate — see above |
-| `CLAUDE_USAGE_UC_RESET_SOON_PCT` | `15` | Points already used. `"reset_soon"` only fires above this much usage on the pool — see above |
-| `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly estimate is at or past this % — see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
-| `CLAUDE_USAGE_PROGRESS_QUIET_MIN` | `20` | Minutes without an update before the progress bar shows `⚠ quiet`; `0` turns the mark off — see [Work progress bar](#work-progress-bar) |
+| `CLAUDE_USAGE_UC_AUTO` | unset (off) | Standing consent for sessions to self-start Workflow runs: see the ultracode gauge above |
+| `CLAUDE_USAGE_UC_MARGIN` | `10` | Points. Below this much post-run headroom, a pool is flagged `"thin"`: see ["Not worth it" signal](#not-worth-it-signal) |
+| `CLAUDE_USAGE_UC_RESET_SOON` | `600` | Seconds. A pool resetting this soon or sooner is a `"reset_soon"` candidate: see above |
+| `CLAUDE_USAGE_UC_RESET_SOON_PCT` | `15` | Points already used. `"reset_soon"` only fires above this much usage on the pool: see above |
+| `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly estimate is at or past this %: see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
+| `CLAUDE_USAGE_PROGRESS_QUIET_MIN` | `20` | Minutes without an update before the progress bar shows `⚠ quiet`; `0` turns the mark off: see [Work progress bar](#work-progress-bar) |
 | `CLAUDE_USAGE_PROGRESS_STALE_HOURS` | `8` | Hours untouched before a progress bar hides, once its session has gone quiet too |
 | `CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS` | `3` | Hours untouched before a progress bar without an estimate expires, however busy its session is (one with an estimate: twice it, at least 30 minutes); `0` turns expiry off |
-| `CLAUDE_USAGE_PROGRESS_DERIVED` | `1` (on) | `0` turns off the derived current-work label shown when no bar is up — see [The current work, derived](#the-current-work-derived) |
+| `CLAUDE_USAGE_PROGRESS_DERIVED` | `1` (on) | `0` turns off the derived current-work label shown when no bar is up: see [The current work, derived](#the-current-work-derived) |
 | `CLAUDE_USAGE_PROGRESS_COMMIT_HOURS` | `2` | Hours a repo's newest commit counts as the current work |
 | `CLAUDE_USAGE_PROGRESS_DONE_MIN` | `30` | Minutes a finished progress bar stays up with its total time |
 | `CLAUDE_USAGE_PROGRESS_WIDTH` | a tenth of the terminal, 8-20 | Progress bar length in cells |
 | `CLAUDE_USAGE_PROGRESS_ASCII` | unset (off) | Draw the progress bar in ASCII (`[####----]`) for terminals without block characters |
 | `CLAUDE_USAGE_PROGRESS_COLOR` | `calm` | The progress row's look: `calm` (one hue for the whole row, nothing dimmed), `plain` (the terminal's own text colour), `accent` (a warm bar with dimmed details), or a 256-colour number to use as the hue |
 | `CLAUDE_USAGE_PROGRESS_APPEARANCE` | unset | `light` or `dark` picks the deeper or the lighter tone of `calm`; unset uses a middle tone that reads on both |
-| `CLAUDE_USAGE_PROGRESS_OTHERS` | `3` | How many other sessions' bars the row under this session's lists; `0` hides the row — see [Other sessions' bars](#other-sessions-bars) |
+| `CLAUDE_USAGE_PROGRESS_OTHERS` | `3` | How many other sessions' bars the row under this session's lists; `0` hides the row: see [Other sessions' bars](#other-sessions-bars) |
 | `CLAUDE_USAGE_PROGRESS_OTHERS_HOURS` | `2` | Hours within which another session's bar or transcript must have changed for it to be listed |
 | `CLAUDE_USAGE_PROGRESS_PRUNE_HOURS` | `2` (`24` without Claude Code's session registry) | Hours untouched before the bar of a session that has ended is removed |
-| `CLAUDE_USAGE_PROGRESS_AUTO` | `1` (on) | `0` turns off the automatic activity row and stops its hook from recording — see [With no bar set: the activity row](#with-no-bar-set-the-activity-row) |
+| `CLAUDE_USAGE_PROGRESS_AUTO` | `1` (on) | `0` turns off the automatic activity row and stops its hook from recording, see [With no bar set: the activity row](#with-no-bar-set-the-activity-row) |
 | `CLAUDE_USAGE_PROGRESS_HINT` | `1` (on) | `0` leaves out the session-start line that tells each session how to set a bar |
-| `CLAUDE_USAGE_BATTERY` | `1` (on) | `0` leaves the battery cell out of the workload line — see [Battery](#battery) |
+| `CLAUDE_USAGE_BATTERY` | `1` (on) | `0` leaves the battery cell out of the workload line: see [Battery](#battery) |
 
 ## The PENDING.md convention
 
@@ -829,17 +828,17 @@ A sibling to `CLAUDE.md`/`AGENTS.md`: a plain markdown file of parked issues,
 one `## ` heading per item, written with enough detail that a cold session
 can pick one up without re-deriving context. `usage-statusline.py` counts the
 headings (excluding ones with "RESOLVED" in the title) and surfaces it as
-`pending: N` in your statusline — a standing, ambient reminder that
+`pending: N` in your statusline, a standing, ambient reminder that
 something's still open. See `examples/PENDING.md` for the shape.
 
 ![parking a thought with /pending mid-session: the statusline's pending count goes from 5 to 6 on the very next render](docs/pending-demo.gif)
 
-Off by default, on purpose — `pending: N` only appears once a `PENDING.md`
+Off by default, on purpose, `pending: N` only appears once a `PENDING.md`
 actually exists. `install.sh` walks you through this explicitly (explains
 it in full, then asks) rather than either hiding it in the README or
 turning it on unasked; decline and it stays off, exactly as designed.
 
-Run `/pending <what's parked>` to add one from inside a Claude Code session —
+Run `/pending <what's parked>` to add one from inside a Claude Code session:
 it finds the right file (same resolution order as above), creates it from
 the template if it doesn't exist yet, and inserts your item as a new
 newest-on-top `## ` heading without touching anything already there.
@@ -847,24 +846,24 @@ newest-on-top `## ` heading without touching anything already there.
 ## Model-switch guard and prompt cache
 
 Three Claude Code 2.1.251 additions, each folded in where it belongs. All of
-them are no-ops on an older CLI — the hook events never fire and the payload
+them are no-ops on an older CLI: the hook events never fire and the payload
 fields are simply absent.
 
 **Model switches are annotated with live usage.** `install.sh` wires
 `bin/model-switch-hook.py` to the `PreModelSwitch` and `PostModelSwitch`
 events. Before a `/model` switch applies, the hook puts the real 5h/weekly
 % (and the tracked model's weekly estimate, when the switch lands on that
-model) into the transcript as a system message — so the numbers are in
+model) into the transcript as a system message, so the numbers are in
 front of Claude at the exact moment it's deciding to move onto a scarcer
 pool, not discovered a few turns later from the bar. Set
 `CLAUDE_USAGE_SWITCH_BLOCK_PCT=95` (any %) to go further and *deny* a switch
-onto the tracked model once its estimate is at or past that — a pool that's
+onto the tracked model once its estimate is at or past that: a pool that's
 already spent just converts the next prompt into a rate-limit error. Off by
 default.
 
 **A session that runs on the tracked model directly now recalibrates.** The
 `PostModelSwitch` half marks the tracked model as freshly used whenever a
-session moves onto or off it — the same trigger an Agent dispatch with
+session moves onto or off it: the same trigger an Agent dispatch with
 `model=<tracked>` already had. That closes the gap the per-model tracking
 section below warns about from the other side: a session sitting *on*
 Fable (`/model fable`, or a settings pin restored on resume) never
@@ -875,7 +874,7 @@ blind max-age/drift backstop.
 per-session `prompt_cache` object: `cache: warm 91% (42m left)` while the
 cached prefix is inside its TTL, `cache: cold (~45k to rewarm)` once it
 isn't. The 5h/weekly numbers say how much pool is left; this says how
-expensive the *next* prompt is — the one thing worth a glance before
+expensive the *next* prompt is: the one thing worth a glance before
 stepping away from a long session and coming back to it. It's per-session,
 so it's rendered straight from the payload and never written to the shared
 `usage-live.json`. On a resumed session the `SessionStart` hook also names
@@ -891,13 +890,13 @@ can run past 100 once the limit is exceeded and is shown as-is.
 ## Per-model weekly pool (e.g. Fable)
 
 `rate_limits` only exposes two real numbers: 5-hour and weekly-all-models.
-If your account has its own separate weekly pool for one model — Fable, on
+If your account has its own separate weekly pool for one model (Fable, on
 the Claude Max plan, has its own row on `claude.ai/settings/usage` distinct
-from the shared pool — that figure never reaches the status line through
+from the shared pool) that figure never reaches the status line through
 `rate_limits`. Since 0.32.0 the gauge reads it from the same place Claude
 Code's own `/usage` screen does: Anthropic's usage endpoint
 (`GET https://api.anthropic.com/api/oauth/usage`), which reports every
-weekly pool the account has — the shared one and each model-scoped one —
+weekly pool the account has (the shared one and each model-scoped one)
 with its real percentage, reset time, and the scoped pool's share of the
 whole weekly budget.
 
@@ -909,8 +908,8 @@ prints or logs it; only percentages, reset times and shares land in
 `~/.claude/scripts/usage-oauth.json`. The pull runs detached, at most once
 every five minutes, and never on a render's critical path: a redraw reads
 the last file and, if that is stale, starts one pull in the background
-(one at a time, under a lock file) without waiting for it. Any failure —
-no token, offline, a 401, a changed response — leaves the previous file in
+(one at a time, under a lock file) without waiting for it. Any failure (
+no token, offline, a 401, a changed response) leaves the previous file in
 place and the gauge falls back to the estimate below. The pull is on by
 default; `CLAUDE_USAGE_OAUTH_PULL=0` turns it off entirely. The row then
 reads e.g. `fable: 80% (resets 4d 22h)`, and `--json` says where the number
@@ -931,7 +930,7 @@ reading (when the two have drifted three points apart, or the anchor is
 six hours old), so the fallback always starts from the truth. Its known
 limitation is unchanged: it only sees usage of the tracked model through
 *this* Claude Code CLI, and quietly falls behind on usage through
-claude.ai web, mobile or another machine — which is exactly why the live
+claude.ai web, mobile or another machine, which is exactly why the live
 reading now comes first. When the fallback is the one showing, it keeps
 flagging itself stale rather than showing a confident wrong number: after
 `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` (default 12h) without re-anchoring,
@@ -963,10 +962,10 @@ re-anchored the calibration (run silently by a hook, it stops there; run by
 you, it still reads the free limit resets below); only when nothing live
 comes back does it read the % for whatever `CLAUDE_USAGE_TRACK_MODEL` is set
 to (default `fable`) off `claude.ai/settings/usage` as well. The three silent
-triggers from v0.10.0 still exist for the fallback — a `PostToolUse` hook
+triggers from v0.10.0 still exist for the fallback: a `PostToolUse` hook
 on Agent-tool dispatches of the tracked model
 (`bin/fable-agent-posttooluse-hook.py`), the SessionStart check, and the
-`UserPromptSubmit` backstop (`bin/fable-stale-prompt-hook.py`) — and all
+`UserPromptSubmit` backstop (`bin/fable-stale-prompt-hook.py`), and all
 three stay quiet while the live reading is showing, since nothing is stale
 then. A 0% reading can't derive a cap, so it keeps whatever cap is already
 on file rather than discarding it.
@@ -1008,20 +1007,20 @@ calibration, so nothing about how the percentages are worked out changes.
 ## Optional: UI theme staleness (macOS only)
 
 Claude Code's light/dark theme resolves once when a session launches and is
-never hot-reloaded — if your OS appearance flips while a session sits open
+never hot-reloaded: if your OS appearance flips while a session sits open
 (sleep/wake, a scheduled Dark Mode switch, or you just change it), that
 session's colors silently go stale with no visible signal, and no external
 process can re-apply the theme for you. The only supported mid-session fix
 is running `/config theme=auto` yourself.
 
-This add-on can't change that — nothing can — but it can catch the drift.
+This add-on can't change that (nothing can) but it can catch the drift.
 Set `CLAUDE_USAGE_THEME_WATCH=1` and a `UserPromptSubmit` hook
 (`bin/theme-watch-prompt-hook.py`, wired by `install.sh`) checks the real OS
 appearance against what the session's theme actually launched under, and
-tells Claude in the background — never in the visible statusline bar — the
+tells Claude in the background (never in the visible statusline bar) the
 first time it notices a mismatch, so it can flag it to you unprompted. It
 re-arms if the OS flips again, and stays quiet once the appearance matches
-what the session launched under (or the session restarts) — there's no way
+what the session launched under (or the session restarts): there's no way
 to see whether `/config theme=auto` actually ran, so it never assumes a fix
 happened it can't verify.
 
@@ -1030,7 +1029,7 @@ happened it can't verify.
 `launchd/com.example.claude-usage-watch.plist.example` runs `usage-watch.py`
 every 15 minutes and fires a native macOS notification when either number in
 the cache crosses your threshold. It can only act on what's already cached,
-though — the real numbers only arrive while a Claude Code session's
+though: the real numbers only arrive while a Claude Code session's
 statusline is actively rendering, so if you go hours without opening Claude
 Code, the watcher is alerting on the last real reading it has, not a live
 one. It never estimates a number to fill the gap; it just tells you, always,
@@ -1042,44 +1041,44 @@ sed "s|__HOME__|$HOME|g; s|__PYTHON3__|$(command -v python3)|g" \
 launchctl load ~/Library/LaunchAgents/com.claude-usage-watch.plist
 ```
 
-Not wired up by `install.sh` — the paths are machine-specific, so this is
+Not wired up by `install.sh`: the paths are machine-specific, so this is
 opt-in and one command.
 
 ## Why I built this
 
 I'm on the Max plan and kept getting surprised by the weekly cap mid-session
 with zero warning. For a while this ran entirely on a cost-weighted local
-estimate, calibrated by hand against `claude.ai/settings/usage` — it
+estimate, calibrated by hand against `claude.ai/settings/usage`: it
 worked, but it was an approximation with a manual step for every number.
 Once Claude Code started handing the real percentage straight to the
 statusline command, there was no reason to keep estimating the 5-hour and
 weekly-all-models figures: those now show the exact same number the
 settings page does, automatically, with nothing to calibrate. The old
 estimate mechanism still earns its keep for the one number that has no
-real API at all — a separate model's weekly pool (Fable) — but it's opt-in.
+real API at all, a separate model's weekly pool (Fable), but it's opt-in.
 
 ## What's not included, on purpose
 
-- **A per-model weekly breakdown from Anthropic's own API** — `rate_limits`
+- **A per-model weekly breakdown from Anthropic's own API**: `rate_limits`
   doesn't expose one, and there's no other API for it. "5-hour" and "weekly
   (all models)" are the only numbers that come straight from Anthropic's
   backend. An optional, opt-in calculation for one model is available (see
   above) for accounts with their own separate pool.
-- **Email/push delivery** — the watcher uses stock macOS `osascript` only.
+- **Email/push delivery**: the watcher uses stock macOS `osascript` only.
   No SMTP, no third-party notification service, nothing account-specific.
-- **Stored credentials of any kind** — nothing here logs into `claude.ai`,
+- **Stored credentials of any kind**: nothing here logs into `claude.ai`,
   stores a session cookie, or holds an API key. The only data source is the
   stdin payload Claude Code itself already sends to the statusline command
   you configured.
-- **`launchd` auto-registration** — a template is provided, but `install.sh`
+- **`launchd` auto-registration**: a template is provided, but `install.sh`
   won't load it for you; the Python interpreter path and your username are
   yours to fill in, one `sed` command, above.
-- **Linux/Windows, today** — the scripts are plain Python and would run
+- **Linux/Windows, today**: the scripts are plain Python and would run
   anywhere; only the notifier (`osascript`) and installer's hook-wiring
   assume macOS + `~/.claude/`. Not shipped, not tested.
-- **Support for Claude Code < v2.1.80** — `rate_limits` doesn't exist on
+- **Support for Claude Code < v2.1.80**: `rate_limits` doesn't exist on
   older versions. The statusline says so plainly rather than guessing.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT: see [LICENSE](LICENSE).
