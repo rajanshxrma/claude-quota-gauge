@@ -220,6 +220,22 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("auto-updated 0.1.0 -> 0.2.0", session().stdout)
         self.assertEqual(session().stdout, "")
 
+    def test_a_command_marked_keep_and_local_rows_survive(self):
+        mine = "my own text\n<!-- claude-quota-gauge: keep -->\n"
+        path = os.path.join(self.claude, "commands", "progress.md")
+        with open(path, "w") as f:
+            f.write(mine)
+        self.put("statusline_local.py", "def rows(payload): return ['mine']\n")
+        self.assertIn("auto-updated", self.run_updater(self.archive()))
+        self.assertEqual(self.get("commands", "progress.md"), mine)
+        self.assertIn("mine", self.get("scripts", "statusline_local.py"))
+
+    def test_nothing_shipped_claims_a_local_name_or_mark(self):
+        self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "bin", "statusline_local.py")))
+        for name in os.listdir(os.path.join(REPO_ROOT, "commands")):
+            with open(os.path.join(REPO_ROOT, "commands", name)) as f:
+                self.assertNotIn("claude-quota-gauge: keep", f.read())
+
     def test_an_unfinished_check_is_retried_in_an_hour(self):
         self.assertEqual(self.run_updater("offline"), "")
         self.assertLess(self.next_check_in_hours(), 1.01)

@@ -78,6 +78,7 @@ CHECK_STATE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-check.json")
 PREVIOUS = os.path.expanduser("~/.claude/claude-quota-gauge-previous")
 IN_PROGRESS = os.path.join(PREVIOUS, "in-progress.json")  # {file: its old time, or null for a new file}
 REQUIRED = ("statusline.py", "usage_common.py", "update-check-session-hook.py")
+KEEP_MARK = b"claude-quota-gauge: keep"  # in an installed command: this one is mine
 RETRY_HOURS = 1  # after a check that did not finish
 MESSAGE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-message.txt")
 NETWORK_TIMEOUT = 15  # seconds, in the detached check
@@ -189,6 +190,16 @@ def _read_release(data, version):
     return files
 
 
+def _kept(path):
+    """A command the person marked as their own. Commands only: a script held
+    back while the ones it works with move on would break the status line."""
+    try:
+        with open(path, "rb") as f:
+            return path.endswith(".md") and KEEP_MARK in f.read()
+    except OSError:
+        return False
+
+
 def _replace(path, content, mtime_ns=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)  # no commands folder yet
     tmp = path + ".update-tmp"
@@ -255,6 +266,7 @@ def _put_back_message(failed):
 def _apply_update(version):
     """Installs the release and returns the number of files."""
     files = _read_release(_fetch_release(version), version)
+    files = {path: content for path, content in files.items() if not _kept(path)}
 
     shutil.rmtree(PREVIOUS, ignore_errors=True)
     os.makedirs(PREVIOUS)

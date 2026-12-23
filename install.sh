@@ -35,10 +35,13 @@ fi
 mkdir -p "$SCRIPTS_DIR" "$COMMANDS_DIR"
 cp "$SCRIPT_DIR"/bin/*.py "$SCRIPTS_DIR/"
 chmod +x "$SCRIPTS_DIR"/*.py
-cp "$SCRIPT_DIR"/commands/pending.md "$COMMANDS_DIR/"
-cp "$SCRIPT_DIR"/commands/gauge-calibrate.md "$COMMANDS_DIR/"
-cp "$SCRIPT_DIR"/commands/progress.md "$COMMANDS_DIR/"
-cp "$SCRIPT_DIR"/commands/gauge-star.md "$COMMANDS_DIR/"
+for COMMAND in pending gauge-calibrate progress gauge-star; do
+  if grep -qs "claude-quota-gauge: keep" "$COMMANDS_DIR/$COMMAND.md"; then
+    echo "  kept your own /$COMMAND"
+  else
+    cp "$SCRIPT_DIR/commands/$COMMAND.md" "$COMMANDS_DIR/"
+  fi
+done
 echo "  copied scripts to $SCRIPTS_DIR"
 echo "  copied /pending, /gauge-calibrate, /progress and /gauge-star to $COMMANDS_DIR"
 

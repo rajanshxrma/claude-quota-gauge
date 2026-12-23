@@ -251,6 +251,19 @@ try:
 except Exception as e:
     lines.append(f"progress: couldn't draw the bar ({type(e).__name__})")
 
+# Your own rows (0.34.0), under the quota line: statusline_local.py beside
+# this file, never part of a release, so an update leaves it alone.
+LOCAL = os.path.join(HERE, "statusline_local.py")
+if os.path.exists(LOCAL):
+    try:
+        import importlib.util
+        _spec = importlib.util.spec_from_file_location("statusline_local", LOCAL)
+        _local = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_local)
+        lines[1:1] = [str(row) for row in _local.rows(parsed) if row]
+    except (Exception, SystemExit) as e:
+        lines[1:1] = [f"statusline_local.py: {type(e).__name__}: {e}".splitlines()[0]]
+
 # Hands off the Mac (0.25.0): its own row, first, while a job holds the
 # pointer or keyboard; nothing when no flag is up or its owner is gone.
 try:
