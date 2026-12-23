@@ -35,6 +35,15 @@ def notify(title, message):
         print(f"{title}: {message}")
 
 
+def same_window(a, b):
+    """The cache records one window's reset as ...000 on some snapshots and ...999 on others,
+    which re-fired the alert at every flip (Fri 11 Dec 2026). Stamps within an hour are one window."""
+    try:
+        return abs(float(a) - float(b)) < 3600
+    except (TypeError, ValueError):
+        return a == b
+
+
 def load_state():
     if os.path.exists(STATE_PATH):
         try:
@@ -73,8 +82,11 @@ def main():
     if not os.path.exists(CACHE_PATH):
         return
 
-    with open(CACHE_PATH) as f:
-        cache = json.load(f)
+    try:
+        with open(CACHE_PATH) as f:
+            cache = json.load(f)
+    except ValueError:
+        return  # caught mid-write by the statusline; the next run reads it whole
 
     state = load_state()
     changed = append_history(cache, state)
@@ -90,12 +102,12 @@ def main():
 
     for key, label, pct, resets_at in checks:
         notified_key = f"{key}_notified_for"
-        if pct >= THRESHOLD and state.get(notified_key) != resets_at:
+        if pct >= THRESHOLD and not same_window(state.get(notified_key), resets_at):
             notify("Claude usage", f"{label} at {pct:.0f}% used")
             state[notified_key] = resets_at
             changed = True
         elif pct < THRESHOLD and state.get(notified_key) is not None:
-            if state.get(notified_key) != resets_at:
+            if not same_window(state.get(notified_key), resets_at):
                 state[notified_key] = None
                 changed = True
 
