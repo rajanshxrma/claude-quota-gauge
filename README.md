@@ -70,46 +70,60 @@ within the first few renders: see
 
 ## Keeping it updated
 
-`install.sh` also wires in a SessionStart hook that checks, at most once
-every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
+**The gauge updates itself.** A SessionStart hook looks for a new release at
+the first session you start more than 24 hours after the last look, installs
+it, and tells that session what changed. If the download takes longer than a
+session start should wait, it finishes in the background and the next session
+is told. A check that could not finish is tried again after an hour.
 
-- **Default: auto-apply.** It downloads the tagged release, installs its
-  `bin/*.py` and `commands/*.md`, then tells your session what changed and
-  points at `CHANGELOG.md`. Only tagged releases are installed, never
-  unreleased work on `main`. Before anything is replaced it checks that the
-  archive holds the version it claims and that every script compiles on your
-  Python. The files it replaces are kept in
-  `~/.claude/claude-quota-gauge-previous`, and are put back automatically if
-  the new status line does not run. An edit you made to an installed script
-  is replaced too; that folder has your copy until the next update.
+- **What it installs.** Published releases only, never unreleased work on
+  `main`: the release's `bin/*.py`, its `commands/*.md`, and any new hook in
+  `~/.claude/settings.json` (hooks are only added, after a backup, and one you
+  took out stays out). A release is published only after
+  [the gate](.github/workflows/release.yml) passes: the full test suite, and a
+  real install, update and rollback in a throwaway home folder.
+- **What it checks.** The archive must hold the version it claims and every
+  script must compile on your Python before anything is replaced. If the new
+  status line does not run, the previous files are put back.
+- **What it contacts.** `github.com`, which serves the archive from
+  `codeload.github.com`: one request per check, one more to download a
+  release. Nothing about you is sent beyond what any download carries. The
+  repository is fixed in the code and no setting can point it elsewhere.
+- **Turning it off.** In `~/.claude/claude-quota-gauge.env`,
+  `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0` tells you about a release and changes
+  nothing; `CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0` updates scripts but never touches
+  `settings.json`. For no check at all, delete the
+  `update-check-session-hook.py` entry from `~/.claude/settings.json`.
+- **Going back a version.** The files an update replaced are kept in
+  `~/.claude/claude-quota-gauge-previous` until the next one:
 
-  A release reaches you at the first session you start more than 24 hours
-  after the last check. A check that could not finish is tried again after
-  an hour. The network calls are one small file from
-  `raw.githubusercontent.com` per check, and one archive from `github.com`
-  when there is a release to install. Nothing about you is sent beyond what
-  any download carries.
+  ```bash
+  cp ~/.claude/claude-quota-gauge-previous/scripts/*.py ~/.claude/scripts/
+  cp ~/.claude/claude-quota-gauge-previous/commands/*.md ~/.claude/commands/
+  ```
 
-  New hooks come with it: when a release adds one, the update wires it into
-  `~/.claude/settings.json` and says so, and it takes effect in your next
-  session. Nothing to re-clone and no command to run. It only ever adds,
-  each hook once, saves settings.json to `settings.json.pre-<version>.bak`
-  before the first change, and leaves out any hook you have taken out
-  yourself. Set `CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0` to keep updates to scripts
-  only.
-- **Opt-out: notify only.** Set `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0` in
-  `~/.claude/claude-quota-gauge.env` and instead you get a one-line
-  heads-up, your version, the available version, and the exact update
-  command (`git pull && ./install.sh` from your clone), with nothing
-  touched on disk. Reach for this if you'd rather review changes yourself
-  before a background hook rewrites files that run with real permissions
-  on every prompt.
+  That holds until the next release. To stay on a version, also set
+  `CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0`. For any older one from 0.34.0 on, set
+  that and run `git fetch --tags && git checkout v0.34.0 && ./install.sh` in
+  your clone.
 
-It pulls from a fixed repo that isn't configurable via env var:
-by design, so a stray misconfiguration can never repoint it at an
-untrusted source. Every network call has a short timeout and fails silent
-on any error; an update check should never be why a session start hangs
-or a hook errors out because your network is offline or flaky.
+### Your own rows and commands
+
+An update replaces the files it ships, including any you edited. Two places
+are yours and survive every update and every `./install.sh`:
+
+- `~/.claude/scripts/statusline_local.py` adds rows under the quota line. It
+  runs on every redraw, so keep it fast. An error in it shows as one row and
+  leaves the rest of the bar alone.
+
+  ```python
+  def rows(payload):  # the JSON Claude Code gives the status line
+      return ["build: green"]  # one string per row; empty ones are left out
+  ```
+
+- A command in `~/.claude/commands` that contains the text
+  `claude-quota-gauge: keep`, for example in an HTML comment, is left as you
+  wrote it.
 
 ### A star, asked once
 
