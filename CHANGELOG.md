@@ -4,6 +4,48 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.34.0] - 2026-12-23
+
+### Added
+- **Releases are made by a gate, not by hand.** Every push runs the full test
+  suite and `tests/smoke_release.py` on macOS, on Python 3.9 and the newest
+  one: a real `install.sh` run in a throwaway HOME, the status line and every
+  hook as `settings.json` calls them, every script run directly with its
+  output checked, an update from 0.33.0 and from the
+  latest tag with their own updaters, and eight releases broken on purpose that
+  must leave the install unchanged. On `main`, when all of it passes and
+  `VERSION` is higher than the latest tag, `.github/release.sh` tags and
+  releases that commit. It is a prerelease, which no install looks at, until
+  the archive GitHub serves has been compared with the commit. A failed gate
+  releases nothing.
+- **Your own rows and commands survive updates.** `statusline_local.py` in
+  `~/.claude/scripts` adds rows under the quota line, and a command file that
+  contains `claude-quota-gauge: keep` is left alone by the updater and by
+  `install.sh`. See "Your own rows and commands" in the README.
+
+### Changed
+- **Updates come from the latest published release, not the head of `main`.**
+  One archive instead of 28 requests. Before anything is replaced it must hold
+  the version it claims and every script must compile on the Python in use.
+  The replaced files are kept in `~/.claude/claude-quota-gauge-previous`, and
+  are put back when the status line, the quota line or the workload gauge no
+  longer runs or prints. Unreleased work on `main` is never installed or announced.
+  Installs on 0.33.0 and older make this one update the old way: it replaces
+  every shipped script and command, with any edits in them, and keeps no copy.
+  From then on, keep your own rows in `statusline_local.py` and mark your own
+  commands `claude-quota-gauge: keep`. `./install.sh` over 0.33.0 saves each
+  file you changed as `.<date>.bak`.
+
+### Fixed
+- **An update slower than the hook's 8 second limit is no longer lost.** The
+  hook was stopped partway, nothing was installed or said, and the next try
+  was a day later. The check now runs in its own process and the next session
+  is told when it finished late. A check that could not finish is tried again
+  after an hour.
+- **`usage-watch.py` alerts once per window.** One window's reset time could be
+  recorded a fraction of a second apart, and each flip sent the alert again.
+  A cache read while it was being written no longer stops the watcher.
+
 ## [0.33.0] - 2026-12-01
 
 ### Added
