@@ -1,0 +1,62 @@
+# Every push runs the gate. On main, a VERSION higher than the latest tag is
+# then tagged and released by itself. Installs follow the latest release, so
+# between a push and its release, and after a failed gate, they see nothing.
+# The exception is an install still on 0.33.0 or older: its updater follows
+# the head of main. Push to another branch first and let the gate pass there.
+name: release
+
+on:
+  push:
+    branches: ["**"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  gate:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        python: [oldest, newest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the Python 3.9 that macOS ships
+        if: matrix.python == 'oldest'
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/bin/python3"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: python3 -c 'import sys; print(sys.version); assert (sys.version_info[:2] == (3, 9)) == (sys.argv[1] == "oldest")' ${{ matrix.python }}
+      - run: python3 -m unittest discover -s tests
+        env:
+          # Apple's Python keeps bytecode under HOME, where a detached child
+          # can still be writing it while a test removes its throwaway HOME.
+          PYTHONDONTWRITEBYTECODE: "1"
+      - run: python3 tests/smoke_release.py
+      - if: failure()
+        run: echo "::error title=Nothing was released::The gate failed on this commit, so no tag and no release were made."
+
+  release:
+    needs: gate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # creates the tag and the release, nothing else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
