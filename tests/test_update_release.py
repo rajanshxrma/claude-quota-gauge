@@ -17,19 +17,15 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPDATER = os.path.join(REPO_ROOT, "bin", "update-check-session-hook.py")
 DRIVER = r"""
 import importlib.util, sys
-from urllib.error import HTTPError
 spec = importlib.util.spec_from_file_location("updater", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 archive = sys.argv[2]
-def fetch_text(url):
+def latest_release():
     if archive == "offline":
         raise OSError("offline")
-    return "0.2.0"
-def fetch_release(version):
-    if archive == "untagged":
-        raise HTTPError("u", 404, "Not Found", None, None)
-    return open(archive, "rb").read()
-m._fetch_text, m._fetch_release = fetch_text, fetch_release
+    return None if archive == "none" else "0.2.0"
+m._latest_release = latest_release
+m._fetch_release = lambda version: open(archive, "rb").read()
 m._wire = m._star_offer = lambda: ""
 m.main()
 """
@@ -98,8 +94,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.get("claude-quota-gauge-previous", "scripts", "usage_common.py"), "V = 1\n")
         self.assertGreater(self.next_check_in_hours(), 23)
 
-    def test_a_version_without_a_tag_installs_nothing_and_says_nothing(self):
-        self.assertEqual(self.run_updater("untagged"), "")
+    def test_with_nothing_released_it_installs_nothing_and_says_nothing(self):
+        self.assertEqual(self.run_updater("none"), "")
         self.assert_untouched()
 
     def test_a_tag_holding_another_version_is_refused(self):

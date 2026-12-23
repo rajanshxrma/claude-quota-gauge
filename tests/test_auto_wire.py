@@ -211,11 +211,7 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("updater", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 remote = sys.argv[2]
-def fetch(url):
-    if url.endswith("/VERSION"):
-        return remote
-    raise RuntimeError("no network in tests")
-m._fetch_text = fetch
+m._latest_release = lambda: remote
 def apply_update(version):
     # stands in for the download: the new files land in ~/.claude/scripts
     import shutil, glob, os

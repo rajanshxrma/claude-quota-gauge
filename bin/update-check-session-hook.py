@@ -9,10 +9,10 @@ for any other install to learn about it short of manually re-cloning.
 
 Two tiers, both no-ops unless a newer version actually exists:
 
-  - Default: auto-apply. Downloads the tagged release named by VERSION on
-    main (one archive, never a branch head), checks it, installs its
-    bin/*.py and commands/*.md, and updates the local version marker. A
-    VERSION with no matching tag is not a release and installs nothing. The
+  - Default: auto-apply. Downloads the latest published release (one archive
+    of its tag, never a branch head), checks it, installs its bin/*.py and
+    commands/*.md, and updates the local version marker. Work on main that
+    is not released yet is never looked at, in either tier. The
     replaced files are kept in ~/.claude/claude-quota-gauge-previous, and
     are put back by themselves if the new status line does not run. This is the
     tier every install gets for free, no config needed -- so a fix shipped
@@ -38,7 +38,7 @@ took out, always said in the session context. CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0
 keeps updates to scripts only; CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 wires
 nothing. Only the pinned repo's own table is ever wired.
 
-Deliberately NOT configurable which repo/branch this pulls from -- that's
+Deliberately NOT configurable which repo this pulls from -- that's
 a fixed constant below, not an env var, so a stray misconfigured env var
 can never repoint this at an arbitrary untrusted source. If you fork this
 project, change the constants in your fork; don't make them runtime-
@@ -56,8 +56,7 @@ from urllib.error import URLError, HTTPError
 
 REPO_OWNER = "rajanshxrma"
 REPO_NAME = "claude-quota-gauge"
-REPO_BRANCH = "main"
-RAW_BASE = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/{REPO_BRANCH}"
+LATEST_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/latest"
 RELEASE_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/archive/refs/tags/v{{}}.tar.gz"
 MAX_RELEASE_BYTES = 10_000_000
 
@@ -100,10 +99,14 @@ AUTO_WIRE = _env("CLAUDE_QUOTA_GAUGE_AUTO_WIRE", "1").strip() != "0"
 UA = {"User-Agent": f"{REPO_NAME}-update-check"}
 
 
-def _fetch_text(url):
-    req = Request(url, headers=UA)
+def _latest_release():
+    """The published release's version, read from where GitHub redirects
+    releases/latest (.../releases/tag/v1.2.3), or None when there is none.
+    Drafts and prereleases are never "latest" there."""
+    req = Request(LATEST_URL, headers=UA, method="HEAD")
     with urlopen(req, timeout=NETWORK_TIMEOUT) as resp:
-        return resp.read().decode("utf-8")
+        tag = resp.geturl().rsplit("/", 1)[-1]
+    return tag[1:] if tag.startswith("v") else None
 
 
 def _fetch_release(version):
@@ -189,15 +192,8 @@ def _statusline_runs():
 
 
 def _apply_update(version):
-    """Installs the tagged release and returns the number of files, or None
-    when VERSION is ahead of the tags (not released yet)."""
-    try:
-        data = _fetch_release(version)
-    except HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
-    files = _read_release(data, version)
+    """Installs the release and returns the number of files."""
+    files = _read_release(_fetch_release(version), version)
 
     before = {}
     for path in files:
@@ -292,12 +288,12 @@ def main():
         local_version = f.read().strip()
 
     try:
-        remote_version = _fetch_text(f"{RAW_BASE}/VERSION").strip()
+        remote_version = _latest_release()
     except (URLError, HTTPError, TimeoutError, Exception):
         _emit(wired)
         return  # offline or GitHub unreachable -- silent miss, retried next interval
 
-    local_t, remote_t = _parse_version(local_version), _parse_version(remote_version)
+    local_t, remote_t = _parse_version(local_version), _parse_version(remote_version or "")
     if not local_t or not remote_t or remote_t <= local_t:
         _record_check(now)
         _emit(wired)
@@ -318,9 +314,6 @@ def main():
             _emit(" ".join(c for c in (wired, context) if c))
             return
         _record_check(now)
-        if n is None:
-            _emit(wired)
-            return
         with open(VERSION_MARKER, "w") as f:
             f.write(remote_version)
         # The new version's own table, so a hook this release adds is wired
