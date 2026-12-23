@@ -44,15 +44,25 @@ can never repoint this at an arbitrary untrusted source. If you fork this
 project, change the constants in your fork; don't make them runtime-
 configurable in yours either, for the same reason.
 
-Every network call here has a short timeout and fails silent (no context
-injected, nothing written) on any error -- an update check must never be
-the reason a session start hangs or a hook errors out for someone whose
-network is offline or flaky.
+The check runs in its own process, outside the hook's 8 second limit: Claude
+Code stops a hook that runs past its limit, and an update stopped that way
+installed nothing, said nothing and waited another day. The hook waits a few
+seconds for it, which is nearly always enough; when it is not, the update
+finishes in the background and the next session is told. A check that never
+finishes is tried again after an hour.
+
+Every network call here has a timeout, and an unreachable GitHub is silent --
+an update check must never be the reason a session start hangs or a hook
+errors out for someone whose network is offline or flaky.
 """
 import sys, os, io, json, shutil, subprocess, tarfile
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
-from urllib.error import URLError, HTTPError
+
+try:
+    import fcntl
+except ImportError:  # Windows: only the guard against two checks at once is lost
+    fcntl = None
 
 REPO_OWNER = "rajanshxrma"
 REPO_NAME = "claude-quota-gauge"
@@ -67,7 +77,9 @@ CHECK_STATE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-check.json")
 PREVIOUS = os.path.expanduser("~/.claude/claude-quota-gauge-previous")
 REQUIRED = ("statusline.py", "usage_common.py", "update-check-session-hook.py")
 RETRY_HOURS = 1  # after a check that did not finish
-NETWORK_TIMEOUT = 4  # seconds -- a session start should never visibly hang on this
+MESSAGE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-message.txt")
+NETWORK_TIMEOUT = 15  # seconds, in the detached check
+HOOK_WAIT = 5  # seconds a session start waits for that check; the hook's own limit is 8
 SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
 ENV_PATHS = (os.path.expanduser("~/.claude/claude-quota-gauge.env"),
              os.path.expanduser("~/.claude/usage-calibrator.env"))
@@ -183,12 +195,22 @@ def _replace(path, content):
     os.replace(tmp, path)
 
 
-def _statusline_runs():
-    try:
-        return subprocess.run([sys.executable, os.path.join(SCRIPTS, "statusline.py")],
-                              input=b"{}", capture_output=True, timeout=3).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+def _pieces_that_run():
+    """The scripts behind the status line that exit cleanly and print something,
+    and whether the quota line has a percentage in it. Each is asked on its
+    own, because statusline.py leaves out a piece that crashes and exits 0."""
+    ran = set()
+    for command in (("statusline.py",), ("usage-statusline.py",), ("workload-gauge.py", "--segment")):
+        try:
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, command[0]), *command[1:]],
+                               input=b"{}", capture_output=True, timeout=20)
+            if r.returncode == 0 and r.stdout.strip():
+                ran.add(command[0])
+                if command[0] == "usage-statusline.py" and b"%" in r.stdout:
+                    ran.add("quota percentage")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ran
 
 
 def _apply_update(version):
@@ -207,13 +229,14 @@ def _apply_update(version):
         with open(kept, "wb") as f:
             f.write(content)
 
-    ran_before = _statusline_runs()
+    ran_before = _pieces_that_run()
     try:
         for path, content in files.items():
             _replace(path, content)
-        # A status line that already failed before the update proves nothing.
-        if ran_before and not _statusline_runs():
-            raise ValueError("the new status line did not run; the previous version was put back")
+        # A piece that already failed before the update proves nothing.
+        broken = ran_before - _pieces_that_run()
+        if broken:
+            raise ValueError(f"the new {', '.join(sorted(broken))} did not run; the previous version was put back")
     except Exception:
         for path in files:
             if path in before:
@@ -264,40 +287,60 @@ def _emit(context):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
 
 
-def main():
+def _take_message():
+    """What a finished check left to say, once."""
+    mine = f"{MESSAGE_PATH}.{os.getpid()}"
+    try:
+        os.replace(MESSAGE_PATH, mine)  # renamed first, so two sessions can't both say it
+        with open(mine) as f:
+            text = f.read()
+        os.remove(mine)
+        return text
+    except OSError:
+        return ""
+
+
+def _start_check():
+    """Runs this file with --check in its own session, so stopping the hook
+    does not stop it, and gives it HOOK_WAIT seconds to finish."""
+    try:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--check"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True).wait(timeout=HOOK_WAIT)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def check():
+    """The detached half: looks for a release, applies it, and leaves the
+    message for the hook that is waiting or for the next session."""
+    with open(CHECK_STATE_PATH + ".lock", "a") as lock:
+        if fcntl:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return  # another session's check is still running
+        message = _check_for_update()
+        if message:
+            tmp = MESSAGE_PATH + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(message)
+            os.replace(tmp, MESSAGE_PATH)
+
+
+def _check_for_update():
     now = datetime.now(timezone.utc)
-    state = _load_json(CHECK_STATE_PATH, {})
-
-    # The reconcile, every session start and local only: a hook the
-    # installed version expects that is not wired yet (an older updater
-    # brought the files but could not wire them) is wired now.
-    wired = _wire()
-
-    if not _should_check(state, now):
-        _emit(wired)
-        return
-
-    # Dated so that a check that never finishes (offline, or stopped by the
-    # hook's own time limit) is tried again in an hour, not a day later and
-    # not at every session start. A finished check records the real time.
-    _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)))
-
-    if not os.path.exists(VERSION_MARKER):
-        return  # not installed via install.sh (or a pre-update-check install) -- nothing to compare against
     with open(VERSION_MARKER) as f:
         local_version = f.read().strip()
-
     try:
         remote_version = _latest_release()
-    except (URLError, HTTPError, TimeoutError, Exception):
-        _emit(wired)
-        return  # offline or GitHub unreachable -- silent miss, retried next interval
+    except Exception:
+        return ""  # offline or GitHub unreachable -- silent miss, retried in an hour
 
     local_t, remote_t = _parse_version(local_version), _parse_version(remote_version or "")
     if not local_t or not remote_t or remote_t <= local_t:
         _record_check(now)
-        _emit(wired)
-        return
+        return ""
 
     if AUTO_UPDATE:
         try:
@@ -305,14 +348,12 @@ def main():
         except Exception as e:
             if isinstance(e, ValueError):  # a release refused is not worth asking hourly
                 _record_check(now)
-            context = (
+            return (
                 f"claude-quota-gauge {remote_version} is available (you're on "
                 f"{local_version}) -- auto-update is on but the update failed "
                 f"({e}). It tries again at the next check; to update now, cd "
                 f"into your clone, `git pull`, then `./install.sh`."
             )
-            _emit(" ".join(c for c in (wired, context) if c))
-            return
         _record_check(now)
         with open(VERSION_MARKER, "w") as f:
             f.write(remote_version)
@@ -326,7 +367,7 @@ def main():
             f"Set CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 in ~/.claude/claude-quota-gauge.env "
             f"for notify-only."
         )
-        context = " ".join(c for c in (wired, context, wired_now) if c)
+        context = " ".join(c for c in (context, wired_now) if c)
     else:
         _record_check(now)
         context = (
@@ -336,9 +377,27 @@ def main():
             f"unset/remove that line in ~/.claude/claude-quota-gauge.env to let "
             f"future updates apply automatically again."
         )
+    return context + _star_offer()
 
-    context += _star_offer()
-    _emit(context)
+
+def main():
+    now = datetime.now(timezone.utc)
+
+    # The reconcile, every session start and local only: a hook the
+    # installed version expects that is not wired yet (an older updater
+    # brought the files but could not wire them) is wired now.
+    said = [_wire(), _take_message()]
+
+    # No version marker means it was not installed by install.sh, so there is
+    # nothing to compare against.
+    if os.path.exists(VERSION_MARKER) and _should_check(_load_json(CHECK_STATE_PATH, {}), now):
+        # Dated so that a check that never finishes is tried again in an
+        # hour, not a day later and not at every session start. A finished
+        # check records the real time.
+        _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)))
+        _start_check()
+        said.append(_take_message())
+    _emit(" ".join(s for s in said if s))
 
 
 def _star_offer():
@@ -354,4 +413,4 @@ def _star_offer():
 
 
 if __name__ == "__main__":
-    main()
+    check() if "--check" in sys.argv[1:] else main()

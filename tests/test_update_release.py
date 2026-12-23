@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -27,8 +28,10 @@ def latest_release():
 m._latest_release = latest_release
 m._fetch_release = lambda version: open(archive, "rb").read()
 m._wire = m._star_offer = lambda: ""
+m._start_check = m.check  # in this process, so the replacements above hold
 m.main()
 """
+FAKE_GITHUB = os.path.join(REPO_ROOT, "tests", "fake_github")
 GOOD = "import usage_common\nprint(usage_common.V)\n"
 
 
@@ -110,6 +113,43 @@ class ReleaseTest(unittest.TestCase):
     def test_a_status_line_that_does_not_run_is_rolled_back(self):
         self.assertIn("put back", self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n")))
         self.assert_untouched()
+
+    def test_a_piece_the_status_line_hides_is_rolled_back_too(self):
+        """A crash, silence with exit 0, and a line that lost its number."""
+        self.put("usage-statusline.py", "print('5h: 37%')\n")
+        for new, broken in (("raise RuntimeError\n", "quota percentage, usage-statusline.py"),
+                            ("pass\n", "quota percentage, usage-statusline.py"),
+                            ("print('5h:')\n", "quota percentage")):
+            state = os.path.join(self.scripts, "claude-quota-gauge-update-check.json")
+            if os.path.exists(state):
+                os.remove(state)
+            said = self.run_updater(self.archive(**{"bin__usage-statusline": new}))
+            self.assertIn(f"the new {broken} did not run", said)
+            self.assert_untouched()
+
+    def test_an_update_slower_than_the_hook_limit_still_lands(self):
+        """The real two-process path: the hook returns inside its 8 seconds,
+        the update finishes after it, and the next session is told once."""
+        github = os.path.join(self.home, "github")
+        os.makedirs(github)
+        os.replace(self.archive(), os.path.join(github, "v0.2.0.tar.gz"))
+        for name, text in (("latest", "0.2.0"), ("delay", "3.5")):
+            with open(os.path.join(github, name), "w") as f:
+                f.write(text)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_QUOTA_GAUGE")}
+        env.update(HOME=self.home, USERPROFILE=self.home, PYTHONPATH=FAKE_GITHUB, FAKE_GITHUB=github)
+
+        def session():
+            return subprocess.run([sys.executable, UPDATER], capture_output=True, text=True, env=env, timeout=8)
+        first = session()
+        self.assertEqual((first.returncode, first.stdout), (0, ""))
+        message = os.path.join(self.scripts, "claude-quota-gauge-update-message.txt")
+        deadline = time.time() + 30
+        while not os.path.exists(message) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.get("claude-quota-gauge-version"), "0.2.0")
+        self.assertIn("auto-updated 0.1.0 -> 0.2.0", session().stdout)
+        self.assertEqual(session().stdout, "")
 
     def test_an_unfinished_check_is_retried_in_an_hour(self):
         self.assertEqual(self.run_updater("offline"), "")
