@@ -1,0 +1,124 @@
+"""The updater installs tagged releases only, checks them, and rolls back.
+
+Every run uses a throwaway HOME and a local archive; nothing touches GitHub.
+"""
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPDATER = os.path.join(REPO_ROOT, "bin", "update-check-session-hook.py")
+DRIVER = r"""
+import importlib.util, sys
+from urllib.error import HTTPError
+spec = importlib.util.spec_from_file_location("updater", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+archive = sys.argv[2]
+def fetch_text(url):
+    if archive == "offline":
+        raise OSError("offline")
+    return "0.2.0"
+def fetch_release(version):
+    if archive == "untagged":
+        raise HTTPError("u", 404, "Not Found", None, None)
+    return open(archive, "rb").read()
+m._fetch_text, m._fetch_release = fetch_text, fetch_release
+m._wire = m._star_offer = lambda: ""
+m.main()
+"""
+GOOD = "import usage_common\nprint(usage_common.V)\n"
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = self._tmp.name
+        self.claude = os.path.join(self.home, ".claude")
+        self.scripts = os.path.join(self.claude, "scripts")
+        os.makedirs(self.scripts)
+        os.makedirs(os.path.join(self.claude, "commands"))
+        self.put("statusline.py", GOOD)
+        self.put("usage_common.py", "V = 1\n")
+        with open(os.path.join(self.claude, "claude-quota-gauge-version"), "w") as f:
+            f.write("0.1.0")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def put(self, name, text):
+        with open(os.path.join(self.scripts, name), "w") as f:
+            f.write(text)
+
+    def get(self, *parts):
+        with open(os.path.join(self.claude, *parts)) as f:
+            return f.read()
+
+    def archive(self, version="0.2.0", **files):
+        contents = {"VERSION": version, "bin/statusline.py": GOOD, "bin/usage_common.py": "V = 2\n",
+                    "bin/update-check-session-hook.py": "pass\n", "bin/new.py": "pass\n",
+                    "commands/progress.md": "text\n"}
+        contents.update({k.replace("__", "/") + ".py": v for k, v in files.items()})
+        path = os.path.join(self.home, "release.tar.gz")
+        with tarfile.open(path, "w:gz") as tar:
+            for name, text in contents.items():
+                info = tarfile.TarInfo("claude-quota-gauge-0.2.0/" + name)
+                info.size = len(text)
+                tar.addfile(info, io.BytesIO(text.encode()))
+        return path
+
+    def run_updater(self, archive):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_QUOTA_GAUGE")}
+        env.update(HOME=self.home, USERPROFILE=self.home)
+        r = subprocess.run([sys.executable, "-c", DRIVER, UPDATER, archive],
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def next_check_in_hours(self):
+        last = json.loads(self.get("scripts", "claude-quota-gauge-update-check.json"))["last_checked_at"]
+        due = datetime.fromisoformat(last) + timedelta(hours=24)
+        return (due - datetime.now(timezone.utc)).total_seconds() / 3600
+
+    def assert_untouched(self):
+        self.assertEqual(self.get("claude-quota-gauge-version"), "0.1.0")
+        self.assertEqual(self.get("scripts", "usage_common.py"), "V = 1\n")
+        self.assertFalse(os.path.exists(os.path.join(self.scripts, "new.py")))
+
+    def test_installs_the_release_and_keeps_the_previous_files(self):
+        self.assertIn("auto-updated 0.1.0 -> 0.2.0", self.run_updater(self.archive()))
+        self.assertEqual(self.get("claude-quota-gauge-version"), "0.2.0")
+        self.assertEqual(self.get("scripts", "usage_common.py"), "V = 2\n")
+        self.assertEqual(self.get("claude-quota-gauge-previous", "scripts", "usage_common.py"), "V = 1\n")
+        self.assertGreater(self.next_check_in_hours(), 23)
+
+    def test_a_version_without_a_tag_installs_nothing_and_says_nothing(self):
+        self.assertEqual(self.run_updater("untagged"), "")
+        self.assert_untouched()
+
+    def test_a_tag_holding_another_version_is_refused(self):
+        self.assertIn("holds version 0.3.0", self.run_updater(self.archive(version="0.3.0")))
+        self.assert_untouched()
+        self.assertGreater(self.next_check_in_hours(), 23)
+
+    def test_a_script_that_does_not_compile_is_refused(self):
+        self.assertIn("does not compile", self.run_updater(self.archive(bin__new="def (")))
+        self.assert_untouched()
+
+    def test_a_status_line_that_does_not_run_is_rolled_back(self):
+        self.assertIn("put back", self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n")))
+        self.assert_untouched()
+
+    def test_an_unfinished_check_is_retried_in_an_hour(self):
+        self.assertEqual(self.run_updater("offline"), "")
+        self.assertLess(self.next_check_in_hours(), 1.01)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

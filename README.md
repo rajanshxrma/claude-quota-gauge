@@ -73,12 +73,22 @@ within the first few renders: see
 `install.sh` also wires in a SessionStart hook that checks, at most once
 every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
 
-- **Default: auto-apply.** It re-downloads every `bin/*.py` and
-  `commands/*.md` straight from this repo and applies them, then tells you
-  what changed and points at `CHANGELOG.md`, auto-applying is never
-  silent. This is what every install gets for free, no config needed, so a
-  fix shipped upstream reaches every existing clone within a day, not only
-  the ones someone remembers to `git pull` by hand.
+- **Default: auto-apply.** It downloads the tagged release, installs its
+  `bin/*.py` and `commands/*.md`, then tells your session what changed and
+  points at `CHANGELOG.md`. Only tagged releases are installed, never
+  unreleased work on `main`. Before anything is replaced it checks that the
+  archive holds the version it claims and that every script compiles on your
+  Python. The files it replaces are kept in
+  `~/.claude/claude-quota-gauge-previous`, and are put back automatically if
+  the new status line does not run. An edit you made to an installed script
+  is replaced too; that folder has your copy until the next update.
+
+  A release reaches you at the first session you start more than 24 hours
+  after the last check. A check that could not finish is tried again after
+  an hour. The network calls are one small file from
+  `raw.githubusercontent.com` per check, and one archive from `github.com`
+  when there is a release to install. Nothing about you is sent beyond what
+  any download carries.
 
   New hooks come with it: when a release adds one, the update wires it into
   `~/.claude/settings.json` and says so, and it takes effect in your next
@@ -95,7 +105,7 @@ every 24 hours, whether a newer claude-quota-gauge is available. Two tiers:
   before a background hook rewrites files that run with real permissions
   on every prompt.
 
-It pulls from a fixed repo/branch that isn't configurable via env var:
+It pulls from a fixed repo that isn't configurable via env var:
 by design, so a stray misconfiguration can never repoint it at an
 untrusted source. Every network call has a short timeout and fails silent
 on any error; an update check should never be why a session start hangs

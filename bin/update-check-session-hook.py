@@ -9,9 +9,12 @@ for any other install to learn about it short of manually re-cloning.
 
 Two tiers, both no-ops unless a newer version actually exists:
 
-  - Default: auto-apply. Re-downloads every file this same hook would
-    install fresh (bin/*.py, commands/*.md) straight from the pinned
-    repo/branch below, and updates the local version marker. This is the
+  - Default: auto-apply. Downloads the tagged release named by VERSION on
+    main (one archive, never a branch head), checks it, installs its
+    bin/*.py and commands/*.md, and updates the local version marker. A
+    VERSION with no matching tag is not a release and installs nothing. The
+    replaced files are kept in ~/.claude/claude-quota-gauge-previous, and
+    are put back by themselves if the new status line does not run. This is the
     tier every install gets for free, no config needed -- so a fix shipped
     upstream (like the Fable calibration bug above) reaches every existing
     clone within one day, not only the ones someone remembers to
@@ -46,7 +49,7 @@ injected, nothing written) on any error -- an update check must never be
 the reason a session start hangs or a hook errors out for someone whose
 network is offline or flaky.
 """
-import sys, os, json, subprocess
+import sys, os, io, json, shutil, subprocess, tarfile
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
 from urllib.error import URLError, HTTPError
@@ -55,12 +58,16 @@ REPO_OWNER = "rajanshxrma"
 REPO_NAME = "claude-quota-gauge"
 REPO_BRANCH = "main"
 RAW_BASE = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/{REPO_BRANCH}"
-API_BASE = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/contents"
+RELEASE_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/archive/refs/tags/v{{}}.tar.gz"
+MAX_RELEASE_BYTES = 10_000_000
 
 SCRIPTS = os.path.expanduser("~/.claude/scripts")
 COMMANDS = os.path.expanduser("~/.claude/commands")
 VERSION_MARKER = os.path.expanduser("~/.claude/claude-quota-gauge-version")
 CHECK_STATE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-check.json")
+PREVIOUS = os.path.expanduser("~/.claude/claude-quota-gauge-previous")
+REQUIRED = ("statusline.py", "usage_common.py", "update-check-session-hook.py")
+RETRY_HOURS = 1  # after a check that did not finish
 NETWORK_TIMEOUT = 4  # seconds -- a session start should never visibly hang on this
 SETTINGS_PATH = os.path.expanduser("~/.claude/settings.json")
 ENV_PATHS = (os.path.expanduser("~/.claude/claude-quota-gauge.env"),
@@ -99,6 +106,15 @@ def _fetch_text(url):
         return resp.read().decode("utf-8")
 
 
+def _fetch_release(version):
+    req = Request(RELEASE_URL.format(version), headers=UA)
+    with urlopen(req, timeout=NETWORK_TIMEOUT) as resp:
+        data = resp.read(MAX_RELEASE_BYTES + 1)
+    if len(data) > MAX_RELEASE_BYTES:
+        raise ValueError("release archive is larger than expected")
+    return data
+
+
 def _parse_version(v):
     try:
         return tuple(int(p) for p in v.strip().split("."))
@@ -125,35 +141,91 @@ def _should_check(state, now):
     return now - last_dt > timedelta(hours=CHECK_INTERVAL_HOURS)
 
 
-def _apply_update():
-    """Re-downloads every bin/*.py and commands/*.md from the pinned repo
-    and overwrites the local install. Skipped only when
-    CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0. Listing via the GitHub API (not a
-    hardcoded filename list) so a new file added upstream gets picked up
-    here with zero maintenance on this hook. Downloads into temp names
-    first and only renames over the real target once every fetch in the
-    batch has succeeded -- a network failure partway through must never
-    leave a half-updated, mismatched set of scripts installed."""
-    fetched = {}
-    for subdir, dest_dir, exts in (("bin", SCRIPTS, (".py",)), ("commands", COMMANDS, (".md",))):
-        listing = json.loads(_fetch_text(f"{API_BASE}/{subdir}?ref={REPO_BRANCH}"))
-        for entry in listing:
-            name = entry["name"]
-            if not name.endswith(exts):
+def _read_release(data, version):
+    """{path to install: content} from a release archive, or ValueError.
+    Read in memory, never unpacked to disk, so a path inside the archive
+    can't write anywhere."""
+    dests = {"bin": (SCRIPTS, ".py"), "commands": (COMMANDS, ".md")}
+    files, packed = {}, None
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for member in tar:
+            parts = member.name.split("/")[1:]  # GitHub wraps it all in one folder
+            if not member.isfile():
                 continue
-            content = _fetch_text(f"{RAW_BASE}/{subdir}/{name}")
-            if not content.strip():
-                raise ValueError(f"empty content fetched for {subdir}/{name}, aborting update")
-            fetched[os.path.join(dest_dir, name)] = content
+            if parts == ["VERSION"]:
+                packed = tar.extractfile(member).read().decode("utf-8").strip()
+            elif len(parts) == 2 and parts[0] in dests and parts[1].endswith(dests[parts[0]][1]):
+                content = tar.extractfile(member).read()
+                if not content.strip():
+                    raise ValueError(f"{parts[0]}/{parts[1]} is empty")
+                if parts[0] == "bin":
+                    try:
+                        compile(content, parts[1], "exec")
+                    except SyntaxError as e:
+                        raise ValueError(f"{parts[1]} does not compile here ({e.msg})")
+                files[os.path.join(dests[parts[0]][0], parts[1])] = content
+    if packed != version:
+        raise ValueError(f"tag v{version} holds version {packed}")
+    missing = [n for n in REQUIRED if os.path.join(SCRIPTS, n) not in files]
+    if missing:
+        raise ValueError(f"release is missing {', '.join(missing)}")
+    return files
 
-    for dest_path, content in fetched.items():
-        tmp_path = dest_path + ".update-tmp"
-        with open(tmp_path, "w") as f:
+
+def _replace(path, content):
+    tmp = path + ".update-tmp"
+    with open(tmp, "wb") as f:
+        f.write(content)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, path)
+
+
+def _statusline_runs():
+    try:
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, "statusline.py")],
+                              input=b"{}", capture_output=True, timeout=3).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _apply_update(version):
+    """Installs the tagged release and returns the number of files, or None
+    when VERSION is ahead of the tags (not released yet)."""
+    try:
+        data = _fetch_release(version)
+    except HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    files = _read_release(data, version)
+
+    before = {}
+    for path in files:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                before[path] = f.read()
+    shutil.rmtree(PREVIOUS, ignore_errors=True)
+    for path, content in before.items():
+        kept = os.path.join(PREVIOUS, os.path.basename(os.path.dirname(path)), os.path.basename(path))
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        with open(kept, "wb") as f:
             f.write(content)
-        os.chmod(tmp_path, 0o755)
-        os.replace(tmp_path, dest_path)
 
-    return len(fetched)
+    ran_before = _statusline_runs()
+    try:
+        for path, content in files.items():
+            _replace(path, content)
+        # A status line that already failed before the update proves nothing.
+        if ran_before and not _statusline_runs():
+            raise ValueError("the new status line did not run; the previous version was put back")
+    except Exception:
+        for path in files:
+            if path in before:
+                _replace(path, before[path])
+            elif os.path.exists(path):
+                os.remove(path)
+        raise
+    return len(files)
 
 
 def _wire():
@@ -183,6 +255,14 @@ def _wire():
             "updates to scripts only.")
 
 
+def _record_check(when):
+    try:
+        with open(CHECK_STATE_PATH, "w") as f:
+            json.dump({"last_checked_at": when.isoformat()}, f, indent=2)
+    except OSError:
+        pass
+
+
 def _emit(context):
     if context:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
@@ -201,15 +281,10 @@ def main():
         _emit(wired)
         return
 
-    # Record the attempt regardless of outcome, so a persistent network
-    # failure doesn't turn into a check-every-single-prompt retry storm --
-    # it just tries again after the same interval, like a normal miss.
-    state["last_checked_at"] = now.isoformat()
-    try:
-        with open(CHECK_STATE_PATH, "w") as f:
-            json.dump(state, f, indent=2)
-    except Exception:
-        pass
+    # Dated so that a check that never finishes (offline, or stopped by the
+    # hook's own time limit) is tried again in an hour, not a day later and
+    # not at every session start. A finished check records the real time.
+    _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)))
 
     if not os.path.exists(VERSION_MARKER):
         return  # not installed via install.sh (or a pre-update-check install) -- nothing to compare against
@@ -224,13 +299,16 @@ def main():
 
     local_t, remote_t = _parse_version(local_version), _parse_version(remote_version)
     if not local_t or not remote_t or remote_t <= local_t:
+        _record_check(now)
         _emit(wired)
         return
 
     if AUTO_UPDATE:
         try:
-            n = _apply_update()
+            n = _apply_update(remote_version)
         except Exception as e:
+            if isinstance(e, ValueError):  # a release refused is not worth asking hourly
+                _record_check(now)
             context = (
                 f"claude-quota-gauge {remote_version} is available (you're on "
                 f"{local_version}) -- auto-update is on but the update failed "
@@ -239,6 +317,10 @@ def main():
             )
             _emit(" ".join(c for c in (wired, context) if c))
             return
+        _record_check(now)
+        if n is None:
+            _emit(wired)
+            return
         with open(VERSION_MARKER, "w") as f:
             f.write(remote_version)
         # The new version's own table, so a hook this release adds is wired
@@ -246,13 +328,14 @@ def main():
         wired_now = _wire()
         context = (
             f"claude-quota-gauge auto-updated {local_version} -> {remote_version} "
-            f"({n} files); what changed: "
+            f"({n} files, the previous ones are in ~/.claude/claude-quota-gauge-previous); what changed: "
             f"https://github.com/{REPO_OWNER}/{REPO_NAME}/blob/main/CHANGELOG.md. "
             f"Set CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0 in ~/.claude/claude-quota-gauge.env "
             f"for notify-only."
         )
         context = " ".join(c for c in (wired, context, wired_now) if c)
     else:
+        _record_check(now)
         context = (
             f"claude-quota-gauge {remote_version} is available (you're on "
             f"{local_version}) -- auto-update is off (CLAUDE_QUOTA_GAUGE_AUTO_UPDATE=0). "

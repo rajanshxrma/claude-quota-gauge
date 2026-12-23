@@ -216,7 +216,7 @@ def fetch(url):
         return remote
     raise RuntimeError("no network in tests")
 m._fetch_text = fetch
-def apply_update():
+def apply_update(version):
     # stands in for the download: the new files land in ~/.claude/scripts
     import shutil, glob, os
     for p in glob.glob(os.path.join(sys.argv[3], "*.py")):
