@@ -5,6 +5,28 @@ set -euo pipefail
 
 fail() { echo "::error title=Nothing was released::$1"; exit 1; }
 
+# Installs learn of a release only from where releases/latest points. If that
+# stops resolving, every install goes quiet for good and nobody is told.
+check_latest() {
+  python3 - "$version" <<'PY' || fail "installs asking for the latest release do not get $tag, so nobody is updated."
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("updater", "bin/update-check-session-hook.py")
+updater = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(updater)
+for wait in (2, 5, 10, 20, 0):  # a new release can take a moment to become the latest
+    try:
+        found = updater._latest_release()
+    except OSError as e:
+        found = e
+    if found == sys.argv[1]:
+        break
+    print(f"the latest release reads as {found}")
+    time.sleep(wait)
+else:
+    sys.exit(1)
+PY
+}
+
 version="$(cat VERSION)"
 tag="v$version"
 latest="$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)"
@@ -15,6 +37,7 @@ if [[ "$tag" == "$latest" ]]; then
     fail "$tag is tagged but not published. Delete that tag and its release, then run this again."
   git diff --quiet "$tag" HEAD -- bin commands ||
     echo "::warning title=Not released::bin or commands changed since $tag but VERSION did not, so no install will get it."
+  check_latest
   echo "$tag is already released, nothing to do."
   exit 0
 fi
@@ -55,4 +78,5 @@ print(f"the served archive matches this commit: {len(served)} files")
 PY
 gh release edit "$tag" --prerelease=false --latest
 trap - ERR
+check_latest
 echo "released $tag"

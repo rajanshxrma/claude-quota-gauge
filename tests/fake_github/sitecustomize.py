@@ -9,6 +9,7 @@ folder:
   v1.2.3.tar.gz   the archive of that tag
   main/           the tree at the head of main, what 0.33.0 and older install from
   delay           seconds to wait before each answer
+  instant         makes time.sleep return at once, for scripts that retry
   requests.log    written here: every URL asked for
 """
 import io
@@ -68,3 +69,5 @@ def urlopen(request, *args, **kwargs):
 
 if ROOT:
     urllib.request.urlopen = urlopen
+    if os.path.exists(os.path.join(ROOT, "instant")):
+        time.sleep = lambda seconds: None

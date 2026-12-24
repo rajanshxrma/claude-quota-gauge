@@ -18,6 +18,7 @@ case "$2" in
     [[ -z "${TAMPER:-}" ]] || { echo "# changed" >> bin/statusline.py; git commit -qam tampered; }
     git archive --format=tar.gz --prefix="claude-quota-gauge/" -o "$FAKE_GITHUB/$3.tar.gz" HEAD
     [[ -z "${TAMPER:-}" ]] || git reset -q --hard HEAD~1 ;;
+  edit) echo "${LATEST:-${3#v}}" > "$FAKE_GITHUB/latest" ;;
 esac
 """
 
@@ -72,8 +73,18 @@ class ReleaseScriptTest(unittest.TestCase):
         self.assertEqual((code, calls), (1, ["release create v1.10.0", "release delete v1.10.0"]), out)
         self.assertIn("::error", out)
 
+    def test_a_release_that_installs_cannot_see_fails(self):
+        self.put("github/instant", "")
+        code, out, calls = self.release(LATEST="1.9.0")
+        self.assertEqual((code, calls), (1, ["release create v1.10.0", "release edit v1.10.0"]), out)
+        self.assertIn("do not get v1.10.0", out)
+        self.git("tag", "v1.10.0")
+        os.remove(os.path.join(self.github, "latest"))
+        self.assertEqual(self.release()[0], 1)
+
     def test_an_unchanged_version_releases_nothing(self):
         self.git("tag", "v1.10.0")
+        self.put("github/latest", "1.10.0")
         self.assertEqual(self.release()[::2], (0, ["release view v1.10.0"]))
         self.put("repo/bin/new.py", "pass\n")
         self.git("add", "-A")
