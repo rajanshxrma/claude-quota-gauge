@@ -110,7 +110,7 @@ is told. A check that could not finish is tried again after an hour.
 ### Your own rows and commands
 
 An update replaces the files it ships, including any you edited. Two places
-are yours and survive every update and every `./install.sh`:
+are yours and, from 0.34.0 on, survive every update and every `./install.sh`:
 
 - `~/.claude/scripts/statusline_local.py` adds rows under the quota line. It
   runs on every redraw, so keep it fast. An error in it shows as one row and
