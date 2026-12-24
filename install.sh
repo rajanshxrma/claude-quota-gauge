@@ -33,6 +33,23 @@ else
 fi
 
 mkdir -p "$SCRIPTS_DIR" "$COMMANDS_DIR"
+
+# 0.33.0 had no place for a person's own changes, so the first install over it
+# copies any file that is not what it shipped. The commit is 0.33.0's.
+if [[ "$(cat "$CLAUDE_DIR/claude-quota-gauge-version" 2>/dev/null)" == "0.33.0" ]]; then
+  SAVED=""
+  for FILE in $(cd "$SCRIPT_DIR" && ls bin/*.py commands/*.md); do
+    INSTALLED="$SCRIPTS_DIR/${FILE##*/}"
+    [[ "$FILE" == bin/* ]] || INSTALLED="$COMMANDS_DIR/${FILE##*/}"
+    [[ -f "$INSTALLED" ]] || continue
+    git -C "$SCRIPT_DIR" show "b6c97e62613ba298d5659703336588964a05e16d:$FILE" 2>/dev/null | cmp -s - "$INSTALLED" && continue
+    COPY="$INSTALLED.$(date +%F).bak"
+    [[ -e "$COPY" ]] || cp -p "$INSTALLED" "$COPY"
+    SAVED="$SAVED $COPY"
+  done
+  [[ -z "$SAVED" ]] || echo "  saved the files you had changed:$SAVED"
+fi
+
 cp "$SCRIPT_DIR"/bin/*.py "$SCRIPTS_DIR/"
 chmod +x "$SCRIPTS_DIR"/*.py
 for COMMAND in pending gauge-calibrate progress gauge-star; do
