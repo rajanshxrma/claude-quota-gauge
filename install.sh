@@ -70,6 +70,11 @@ if [[ -f "$SCRIPT_DIR/VERSION" ]]; then
   echo "  recorded installed version ($(cat "$SCRIPT_DIR/VERSION")) for the update checker"
 fi
 
+# What was just installed is what the person chose, so the next session must
+# not undo it to finish an update that was cut short earlier. Done here, not
+# after the questions below, which can be left unanswered.
+rm -f "$CLAUDE_DIR/claude-quota-gauge-previous/in-progress.json"
+
 # Scaffold the config file so every optional variable is discoverable in one
 # place -- every value stays commented out (i.e. still defaulted) until you
 # choose to change it. Never overwrites an existing config.

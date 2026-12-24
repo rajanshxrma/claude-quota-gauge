@@ -1,8 +1,11 @@
-"""install.sh over 0.33.0 copies the files a person had changed, and only those."""
+"""install.sh over 0.33.0 copies the files a person had changed, and only those;
+over an update that was cut short, the install stays."""
 import glob
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -50,6 +53,46 @@ class InstallBackupTest(unittest.TestCase):
         said, copies = self.install()
         self.assertEqual(copies, [])
         self.assertNotIn("saved the files", said)
+
+    def cut_short(self):
+        """The mark and backup of an update that never finished."""
+        script = os.path.join(self.claude, "scripts", "statusline.py")
+        backup = os.path.join(self.claude, "claude-quota-gauge-previous")
+        os.makedirs(os.path.join(backup, "scripts"))
+        shutil.copy(script, os.path.join(backup, "scripts"))
+        mark = os.path.join(backup, "in-progress.json")
+        with open(mark, "w") as f:
+            json.dump({script: 1_700_000_000_000_000_000}, f)
+        return script, mark, os.path.join(backup, "scripts", "statusline.py")
+
+    def test_the_next_session_does_not_undo_an_install(self):
+        script, mark, backup = self.cut_short()
+        for backup_is_there in (True, False):
+            with self.subTest(backup_is_there=backup_is_there):
+                if not backup_is_there:
+                    os.remove(backup)
+                    with open(mark, "w") as f:
+                        json.dump({script: 1_700_000_000_000_000_000}, f)
+                self.install()
+                self.assertEqual(os.path.exists(backup), backup_is_there)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_QUOTA_GAUGE")}
+                env.update(HOME=self.home, FAKE_GITHUB=self.home,
+                           PYTHONPATH=os.path.join(REPO_ROOT, "tests", "fake_github"))
+                hook = os.path.join(self.claude, "scripts", "update-check-session-hook.py")
+                r = subprocess.run([sys.executable, hook], capture_output=True, text=True, env=env, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("put back", r.stdout)
+                with open(script, "rb") as f, open(os.path.join(REPO_ROOT, "bin", "statusline.py"), "rb") as g:
+                    self.assertEqual(f.read(), g.read())
+
+    def test_an_install_that_fails_leaves_the_mark(self):
+        script, mark, _ = self.cut_short()
+        os.remove(script)
+        os.mkdir(script)
+        r = subprocess.run([os.path.join(REPO_ROOT, "install.sh")], input="N\nN\n", capture_output=True, text=True,
+                           env=dict(os.environ, HOME=self.home), timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.exists(mark))
 
 
 if __name__ == "__main__":
