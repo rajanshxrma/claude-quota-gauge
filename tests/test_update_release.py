@@ -114,6 +114,20 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("put back", self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n")))
         self.assert_untouched()
 
+    def test_a_rolled_back_script_does_not_run_the_broken_bytecode(self):
+        """Python reuses bytecode when a file's size and second both match."""
+        good, bad = "V = 1  # padding\n", "raise SystemExit\n"
+        self.assertEqual(len(good), len(bad))
+        self.put("usage_common.py", good)
+        path = os.path.join(self.scripts, "usage_common.py")
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        self.assertIn("put back", self.run_updater(self.archive(bin__usage_common=bad)))
+        self.assertEqual(self.get("scripts", "usage_common.py"), good)
+        self.assertEqual(os.stat(path).st_mtime, 1_700_000_000)
+        r = subprocess.run([sys.executable, os.path.join(self.scripts, "statusline.py")], capture_output=True,
+                           text=True, env=dict(os.environ, HOME=self.home), timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, "1\n"), r.stderr)
+
     def test_a_piece_the_status_line_hides_is_rolled_back_too(self):
         """A crash, silence with exit 0, and a line that lost its number."""
         self.put("usage-statusline.py", "print('5h: 37%')\n")

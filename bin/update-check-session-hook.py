@@ -187,11 +187,13 @@ def _read_release(data, version):
     return files
 
 
-def _replace(path, content):
+def _replace(path, content, mtime_ns=None):
     tmp = path + ".update-tmp"
     with open(tmp, "wb") as f:
         f.write(content)
     os.chmod(tmp, 0o755)
+    if mtime_ns is not None:
+        os.utime(tmp, ns=(mtime_ns, mtime_ns))
     os.replace(tmp, path)
 
 
@@ -217,11 +219,12 @@ def _apply_update(version):
     """Installs the release and returns the number of files."""
     files = _read_release(_fetch_release(version), version)
 
-    before = {}
+    before, mtimes = {}, {}
     for path in files:
         if os.path.exists(path):
             with open(path, "rb") as f:
                 before[path] = f.read()
+            mtimes[path] = os.stat(path).st_mtime_ns
     shutil.rmtree(PREVIOUS, ignore_errors=True)
     for path, content in before.items():
         kept = os.path.join(PREVIOUS, os.path.basename(os.path.dirname(path)), os.path.basename(path))
@@ -240,7 +243,11 @@ def _apply_update(version):
     except Exception:
         for path in files:
             if path in before:
-                _replace(path, before[path])
+                # With its old time too: Python tells bytecode apart by a
+                # file's size and the second it was written, so a file put
+                # back in the second the broken one was installed could keep
+                # running the broken one's.
+                _replace(path, before[path], mtimes[path])
             elif os.path.exists(path):
                 os.remove(path)
         raise
