@@ -189,6 +189,7 @@ def _read_release(data, version):
 
 
 def _replace(path, content, mtime_ns=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)  # no commands folder yet
     tmp = path + ".update-tmp"
     with open(tmp, "wb") as f:
         f.write(content)

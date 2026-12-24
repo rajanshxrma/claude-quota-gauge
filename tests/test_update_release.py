@@ -97,6 +97,11 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.get("claude-quota-gauge-previous", "scripts", "usage_common.py"), "V = 1\n")
         self.assertGreater(self.next_check_in_hours(), 23)
 
+    def test_a_missing_commands_folder_is_made(self):
+        os.rmdir(os.path.join(self.claude, "commands"))
+        self.assertIn("auto-updated 0.1.0 -> 0.2.0", self.run_updater(self.archive()))
+        self.assertEqual(self.get("commands", "progress.md"), "text\n")
+
     def test_with_nothing_released_it_installs_nothing_and_says_nothing(self):
         self.assertEqual(self.run_updater("none"), "")
         self.assert_untouched()
