@@ -28,8 +28,20 @@ def latest_release():
 m._latest_release = latest_release
 m._fetch_release = lambda version: open(archive, "rb").read()
 m._wire = m._star_offer = lambda: ""
+exec(sys.argv[3])
 m._start_check = lambda wait: m.check()  # in this process, so the replacements above hold
 m.main()
+"""
+# statusline.py can be replaced once, and not again.
+NO_WAY_BACK = """
+replace, seen = m._replace, []
+def once(path, *rest):
+    if path.endswith("/statusline.py"):
+        seen.append(path)
+        if len(seen) > 1:
+            raise OSError("disk full")
+    replace(path, *rest)
+m._replace = once
 """
 FAKE_GITHUB = os.path.join(REPO_ROOT, "tests", "fake_github")
 GOOD = "import usage_common\nprint(usage_common.V)\n"
@@ -72,12 +84,12 @@ class ReleaseTest(unittest.TestCase):
                 tar.addfile(info, io.BytesIO(text.encode()))
         return path
 
-    def run_updater(self, archive):
+    def run_updater(self, archive, first="", exits=0):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_QUOTA_GAUGE")}
         env.update(HOME=self.home, USERPROFILE=self.home)
-        r = subprocess.run([sys.executable, "-c", DRIVER, UPDATER, archive],
+        r = subprocess.run([sys.executable, "-c", DRIVER, UPDATER, archive, first],
                            capture_output=True, text=True, env=env, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, exits, r.stderr)
         return r.stdout
 
     def next_check_in_hours(self):
@@ -117,6 +129,11 @@ class ReleaseTest(unittest.TestCase):
 
     def test_a_status_line_that_does_not_run_is_rolled_back(self):
         self.assertIn("put back", self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n")))
+        self.assert_untouched()
+
+    def test_a_file_that_cannot_be_put_back_does_not_stop_the_others(self):
+        said = self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n"), first=NO_WAY_BACK)
+        self.assertIn("could not put back statusline.py, copies are in", said)
         self.assert_untouched()
 
     def test_a_rolled_back_script_does_not_run_the_broken_bytecode(self):

@@ -217,6 +217,32 @@ def _pieces_that_run():
     return ran
 
 
+def _put_back(before, mtimes, files):
+    """Undoes an update, going on past a file that can't be written. Returns
+    the names of those."""
+    failed = []
+    for path in files:
+        try:
+            if path not in before:
+                if os.path.exists(path):
+                    os.remove(path)
+            elif not os.path.exists(path) or os.stat(path).st_mtime_ns != mtimes[path]:
+                # With its old time too: Python tells bytecode apart by a
+                # file's size and the second it was written, so a file put
+                # back in the second the broken one was installed could keep
+                # running the broken one's.
+                _replace(path, before[path], mtimes[path])
+        except OSError:
+            failed.append(os.path.basename(path))
+    return failed
+
+
+def _put_back_message(failed):
+    if not failed:
+        return "the previous version was put back"
+    return f"could not put back {', '.join(failed)}, copies are in ~/.claude/claude-quota-gauge-previous"
+
+
 def _apply_update(version):
     """Installs the release and returns the number of files."""
     files = _read_release(_fetch_release(version), version)
@@ -241,18 +267,10 @@ def _apply_update(version):
         # A piece that already failed before the update proves nothing.
         broken = ran_before - _pieces_that_run()
         if broken:
-            raise ValueError(f"the new {', '.join(sorted(broken))} did not run; the previous version was put back")
-    except Exception:
-        for path in files:
-            if path in before:
-                # With its old time too: Python tells bytecode apart by a
-                # file's size and the second it was written, so a file put
-                # back in the second the broken one was installed could keep
-                # running the broken one's.
-                _replace(path, before[path], mtimes[path])
-            elif os.path.exists(path):
-                os.remove(path)
-        raise
+            raise ValueError(f"the new {', '.join(sorted(broken))} did not run")
+    except Exception as e:
+        said = f"{e}; {_put_back_message(_put_back(before, mtimes, files))}"
+        raise (ValueError if isinstance(e, ValueError) else OSError)(said)
     return len(files)
 
 
