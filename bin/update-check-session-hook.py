@@ -76,6 +76,7 @@ COMMANDS = os.path.expanduser("~/.claude/commands")
 VERSION_MARKER = os.path.expanduser("~/.claude/claude-quota-gauge-version")
 CHECK_STATE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-check.json")
 PREVIOUS = os.path.expanduser("~/.claude/claude-quota-gauge-previous")
+IN_PROGRESS = os.path.join(PREVIOUS, "in-progress.json")  # {file: its old time, or null for a new file}
 REQUIRED = ("statusline.py", "usage_common.py", "update-check-session-hook.py")
 RETRY_HOURS = 1  # after a check that did not finish
 MESSAGE_PATH = os.path.join(SCRIPTS, "claude-quota-gauge-update-message.txt")
@@ -217,23 +218,31 @@ def _pieces_that_run():
     return ran
 
 
-def _put_back(before, mtimes, files):
-    """Undoes an update, going on past a file that can't be written. Returns
-    the names of those."""
-    failed = []
-    for path in files:
+def _previous(path):
+    return os.path.join(PREVIOUS, os.path.basename(os.path.dirname(path)), os.path.basename(path))
+
+
+def _put_back():
+    """Undoes the update in progress, going on past a file that can't be
+    written. Returns the names of those; the mark stays until there are none,
+    so the next session tries again."""
+    mtimes, failed = _load_json(IN_PROGRESS, {}), []
+    for path, mtime_ns in mtimes.items():
         try:
-            if path not in before:
+            if mtime_ns is None:
                 if os.path.exists(path):
                     os.remove(path)
-            elif not os.path.exists(path) or os.stat(path).st_mtime_ns != mtimes[path]:
+            elif not os.path.exists(path) or os.stat(path).st_mtime_ns != mtime_ns:
                 # With its old time too: Python tells bytecode apart by a
                 # file's size and the second it was written, so a file put
                 # back in the second the broken one was installed could keep
                 # running the broken one's.
-                _replace(path, before[path], mtimes[path])
+                with open(_previous(path), "rb") as f:
+                    _replace(path, f.read(), mtime_ns)
         except OSError:
             failed.append(os.path.basename(path))
+    if not failed:
+        os.remove(IN_PROGRESS)
     return failed
 
 
@@ -247,20 +256,21 @@ def _apply_update(version):
     """Installs the release and returns the number of files."""
     files = _read_release(_fetch_release(version), version)
 
-    before, mtimes = {}, {}
-    for path in files:
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                before[path] = f.read()
-            mtimes[path] = os.stat(path).st_mtime_ns
     shutil.rmtree(PREVIOUS, ignore_errors=True)
-    for path, content in before.items():
-        kept = os.path.join(PREVIOUS, os.path.basename(os.path.dirname(path)), os.path.basename(path))
-        os.makedirs(os.path.dirname(kept), exist_ok=True)
-        with open(kept, "wb") as f:
-            f.write(content)
+    os.makedirs(PREVIOUS)
+    mtimes = {}
+    for path in files:
+        mtimes[path] = os.stat(path).st_mtime_ns if os.path.exists(path) else None
+        if mtimes[path] is not None:
+            os.makedirs(os.path.dirname(_previous(path)), exist_ok=True)
+            shutil.copyfile(path, _previous(path))
 
     ran_before = _pieces_that_run()
+    # From here until the mark is gone, a process that dies leaves an untried
+    # version installed, and the next session start puts the old one back.
+    with open(IN_PROGRESS + ".tmp", "w") as f:
+        json.dump(mtimes, f)
+    os.replace(IN_PROGRESS + ".tmp", IN_PROGRESS)
     try:
         for path, content in files.items():
             _replace(path, content)
@@ -269,8 +279,9 @@ def _apply_update(version):
         if broken:
             raise ValueError(f"the new {', '.join(sorted(broken))} did not run")
     except Exception as e:
-        said = f"{e}; {_put_back_message(_put_back(before, mtimes, files))}"
+        said = f"{e}; {_put_back_message(_put_back())}"
         raise (ValueError if isinstance(e, ValueError) else OSError)(said)
+    os.remove(IN_PROGRESS)
     return len(files)
 
 
@@ -279,7 +290,7 @@ def _wire():
     the wire_settings.py on disk (loaded fresh, so right after an update it
     is the new version's table). Returns a sentence for the session, or ""
     when nothing was added, wiring is off, or anything goes wrong."""
-    if not (AUTO_UPDATE and AUTO_WIRE) or not os.path.exists(VERSION_MARKER):
+    if not (AUTO_UPDATE and AUTO_WIRE) or not os.path.exists(VERSION_MARKER) or os.path.exists(IN_PROGRESS):
         return ""
     try:
         import importlib.util
@@ -347,7 +358,14 @@ def check():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 return  # another session's check is still running
-        message = _check_for_update()
+        message, failed = "", []
+        if os.path.exists(IN_PROGRESS):  # nobody holds the lock, so whoever began it is gone
+            failed = _put_back()
+            message = f"claude-quota-gauge: an update was cut short; {_put_back_message(failed)}. "
+        # Without the mark main() left, a check that ended while this one was
+        # starting has already done the work.
+        if not failed and _load_json(CHECK_STATE_PATH, {}).get("unfinished"):
+            message += _check_for_update()
         if message:
             tmp = MESSAGE_PATH + ".tmp"
             with open(tmp, "w") as f:
@@ -418,11 +436,13 @@ def main():
     # No version marker means it was not installed by install.sh, so there is
     # nothing to compare against.
     state = _load_json(CHECK_STATE_PATH, {})
-    if os.path.exists(VERSION_MARKER) and _should_check(state, now):
+    due = _should_check(state, now)
+    if os.path.exists(VERSION_MARKER) and (due or os.path.exists(IN_PROGRESS)):
         # Dated so that a check that never finishes is tried again in an
         # hour, not a day later and not at every session start. A finished
         # check records the real time.
-        _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)), unfinished=True)
+        if due:
+            _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)), unfinished=True)
         _start_check(0 if state.get("unfinished") else HOOK_WAIT)
         said.append(_take_message())
     _emit(" ".join(s for s in said if s))

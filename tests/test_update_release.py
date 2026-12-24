@@ -43,6 +43,16 @@ def once(path, *rest):
     replace(path, *rest)
 m._replace = once
 """
+KILLED_IN_TRIAL = """
+import os
+pieces, asked = m._pieces_that_run, []
+def killed():
+    asked.append(1)
+    if len(asked) > 1:
+        os.kill(os.getpid(), 9)
+    return pieces()
+m._pieces_that_run = killed
+"""
 FAKE_GITHUB = os.path.join(REPO_ROOT, "tests", "fake_github")
 GOOD = "import usage_common\nprint(usage_common.V)\n"
 
@@ -135,6 +145,29 @@ class ReleaseTest(unittest.TestCase):
         said = self.run_updater(self.archive(bin__usage_common="raise RuntimeError\n"), first=NO_WAY_BACK)
         self.assertIn("could not put back statusline.py, copies are in", said)
         self.assert_untouched()
+        self.put("statusline.py", "broken")
+        self.assertIn("the previous version was put back", self.run_updater("offline"))
+        self.assertEqual(self.get("scripts", "statusline.py"), GOOD)
+        self.assertEqual(self.run_updater("offline"), "")
+
+    def test_an_update_killed_during_its_trial_is_undone_first(self):
+        broken = self.archive(bin__usage_common="raise RuntimeError\n")
+        self.run_updater(broken, first=KILLED_IN_TRIAL, exits=-9)
+        self.assertIn("raise", self.get("scripts", "usage_common.py"))
+        said = self.run_updater(broken)
+        self.assertIn("an update was cut short; the previous version was put back", said)
+        self.assertIn("the new statusline.py did not run", said)
+        self.assert_untouched()
+        self.assertEqual(self.get("claude-quota-gauge-previous", "scripts", "usage_common.py"), "V = 1\n")
+        self.assertEqual(self.run_updater(broken), "")
+
+    def test_a_session_started_during_a_trial_does_not_start_another(self):
+        """It sees the update in progress, and gets the lock once that is over."""
+        broken = self.archive(bin__usage_common="raise RuntimeError\n")
+        self.assertIn("did not run", self.run_updater(broken))
+        self.run_updater(broken, first="m.main = m.check")
+        self.assertFalse(os.path.exists(os.path.join(self.scripts, "claude-quota-gauge-update-message.txt")))
+        self.assertGreater(self.next_check_in_hours(), 23)
 
     def test_a_rolled_back_script_does_not_run_the_broken_bytecode(self):
         """Python reuses bytecode when a file's size and second both match."""
