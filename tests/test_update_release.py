@@ -28,7 +28,7 @@ def latest_release():
 m._latest_release = latest_release
 m._fetch_release = lambda version: open(archive, "rb").read()
 m._wire = m._star_offer = lambda: ""
-m._start_check = m.check  # in this process, so the replacements above hold
+m._start_check = lambda wait: m.check()  # in this process, so the replacements above hold
 m.main()
 """
 FAKE_GITHUB = os.path.join(REPO_ROOT, "tests", "fake_github")
@@ -168,6 +168,28 @@ class ReleaseTest(unittest.TestCase):
     def test_an_unfinished_check_is_retried_in_an_hour(self):
         self.assertEqual(self.run_updater("offline"), "")
         self.assertLess(self.next_check_in_hours(), 1.01)
+
+    def test_a_network_that_never_answers_is_waited_for_once(self):
+        github = os.path.join(self.home, "github")
+        os.makedirs(github)
+        with open(os.path.join(github, "delay"), "w") as f:
+            f.write("6")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_QUOTA_GAUGE")}
+        env.update(HOME=self.home, USERPROFILE=self.home, PYTHONPATH=FAKE_GITHUB, FAKE_GITHUB=github)
+        state = os.path.join(self.scripts, "claude-quota-gauge-update-check.json")
+        took = []
+        for _ in range(2):
+            start = time.time()
+            subprocess.run([sys.executable, UPDATER], env=env, check=True, timeout=8)
+            took.append(time.time() - start)
+            with open(state) as f:
+                left = json.load(f)
+            self.assertTrue(left["unfinished"])
+            with open(state, "w") as f:  # an hour later
+                json.dump(dict(left, last_checked_at="2026-01-01T00:00:00+00:00"), f)
+        self.assertGreater(took[0], 4.5)
+        self.assertLess(took[1], 3)
+        time.sleep(7)  # the detached checks end before the throwaway HOME goes
 
 
 if __name__ == "__main__":

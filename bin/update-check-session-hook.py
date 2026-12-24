@@ -49,7 +49,8 @@ Code stops a hook that runs past its limit, and an update stopped that way
 installed nothing, said nothing and waited another day. The hook waits a few
 seconds for it, which is nearly always enough; when it is not, the update
 finishes in the background and the next session is told. A check that never
-finishes is tried again after an hour.
+finishes is tried again after an hour, and that retry is not waited for, so a
+network that swallows requests costs one wait, not one every hour.
 
 Every network call here has a timeout, and an unreachable GitHub is silent --
 an update check must never be the reason a session start hangs or a hook
@@ -281,10 +282,10 @@ def _wire():
             "updates to scripts only.")
 
 
-def _record_check(when):
+def _record_check(when, **extra):
     try:
         with open(CHECK_STATE_PATH, "w") as f:
-            json.dump({"last_checked_at": when.isoformat()}, f, indent=2)
+            json.dump({"last_checked_at": when.isoformat(), **extra}, f, indent=2)
     except OSError:
         pass
 
@@ -307,13 +308,13 @@ def _take_message():
         return ""
 
 
-def _start_check():
+def _start_check(wait):
     """Runs this file with --check in its own session, so stopping the hook
-    does not stop it, and gives it HOOK_WAIT seconds to finish."""
+    does not stop it, and gives it `wait` seconds to finish."""
     try:
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "--check"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True).wait(timeout=HOOK_WAIT)
+                         start_new_session=True).wait(timeout=wait)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -397,12 +398,13 @@ def main():
 
     # No version marker means it was not installed by install.sh, so there is
     # nothing to compare against.
-    if os.path.exists(VERSION_MARKER) and _should_check(_load_json(CHECK_STATE_PATH, {}), now):
+    state = _load_json(CHECK_STATE_PATH, {})
+    if os.path.exists(VERSION_MARKER) and _should_check(state, now):
         # Dated so that a check that never finishes is tried again in an
         # hour, not a day later and not at every session start. A finished
         # check records the real time.
-        _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)))
-        _start_check()
+        _record_check(now - timedelta(hours=max(CHECK_INTERVAL_HOURS - RETRY_HOURS, 0)), unfinished=True)
+        _start_check(0 if state.get("unfinished") else HOOK_WAIT)
         said.append(_take_message())
     _emit(" ".join(s for s in said if s))
 

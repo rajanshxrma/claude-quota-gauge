@@ -220,7 +220,7 @@ def apply_update(version):
     return 21
 m._apply_update = apply_update
 m._star_offer = lambda: ""
-m._start_check = m.check  # in this process, so the replacements above hold
+m._start_check = lambda wait: m.check()  # in this process, so the replacements above hold
 m.main()
 """
 
