@@ -94,6 +94,11 @@ is told. A check that could not finish is tried again after an hour.
   nothing; `CLAUDE_QUOTA_GAUGE_AUTO_WIRE=0` updates scripts but never touches
   `settings.json`. For no check at all, delete the
   `update-check-session-hook.py` entry from `~/.claude/settings.json`.
+- **The first automatic update from 0.33.0 or older.** It replaces every script
+  and command the gauge ships, with your edits in them, and keeps no copy. To
+  keep your own rows and commands from then on, see
+  [below](#your-own-rows-and-commands). `./install.sh` over 0.33.0 saves each
+  file you changed beside the original as `.<date>.bak`.
 - **Going back a version.** The files an update replaced are kept in
   `~/.claude/claude-quota-gauge-previous` until the next one:
 
