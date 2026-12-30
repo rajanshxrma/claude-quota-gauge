@@ -1,19 +1,21 @@
 # claude-quota-gauge
 
-Your real Claude Max quota %, in your terminal, straight from Claude Code
-itself: no scraping, no stored credentials, no estimating for the two
-numbers Anthropic actually reports.
+Your real Claude Max quota %, in your terminal. The 5-hour and weekly
+numbers come straight from Claude Code itself: no scraping, no stored
+credentials, no estimating.
 
 ![the statusline in a terminal: model + effort, the real 5h / weekly / Fable %, and a pending count, with a bold colored session-title chip right-aligned against it on the same line, and the workload gauge line (compute / io / ram → verdict) beneath it with the dimmed `↳ claude --resume <uuid>` right-aligned against that](docs/demo.gif)
 
 Since Claude Code v2.1.80, the statusline command is fed a `rate_limits`
 field on stdin: the exact 5-hour and weekly used-percentage Anthropic's own
-backend reports, refreshed automatically every render. This tool reads that
-field directly, caches it, and surfaces it two ways: in your statusline, and
-injected into every new session's context automatically. Nothing here reads
-your browser, touches an API key, or approximates anything: every number
-shown is the same one `claude.ai/settings/usage` would show you, because
-it's the same data, straight from Claude Code.
+backend reports, as of that session's last exchange with it. This tool reads
+that field directly, caches it, and surfaces it two ways: in your statusline,
+and injected into every new session's context automatically. If your account
+has a separate weekly pool for one model, that third number comes from
+Anthropic's usage endpoint, or from a local estimate when no recent reading
+is available (below). No API key is used.
+[What's not included](#whats-not-included-on-purpose) lists what leaves your
+machine.
 
 The bar carries more than that one line too: a **workload gauge** that
 tells an I/O-bound session apart from a compute-bound one, so you know at a
@@ -171,7 +173,8 @@ what it sees.
    session's context** automatically. Nothing to run, nothing to trigger:
    it's just there.
 4. **An optional `launchd` watcher** re-checks the cache periodically and
-   fires a macOS notification when either number crosses a threshold.
+   fires a macOS notification when a number in the cache (5-hour, weekly or
+   the tracked model's) crosses a threshold.
 
 ```mermaid
 flowchart LR
@@ -833,7 +836,7 @@ need: it's loaded automatically, including by the statusline command, the
 | `CLAUDE_USAGE_UC_MARGIN` | `10` | Points. Below this much post-run headroom, a pool is flagged `"thin"`: see ["Not worth it" signal](#not-worth-it-signal) |
 | `CLAUDE_USAGE_UC_RESET_SOON` | `600` | Seconds. A pool resetting this soon or sooner is a `"reset_soon"` candidate: see above |
 | `CLAUDE_USAGE_UC_RESET_SOON_PCT` | `15` | Points already used. `"reset_soon"` only fires above this much usage on the pool: see above |
-| `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly estimate is at or past this %: see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
+| `CLAUDE_USAGE_SWITCH_BLOCK_PCT` | `0` (annotate only) | Deny a `/model` switch onto the tracked model once its weekly % is at or past this: see [Model-switch guard](#model-switch-guard-and-prompt-cache) |
 | `CLAUDE_USAGE_PROGRESS_QUIET_MIN` | `20` | Minutes without an update before the progress bar shows `⚠ quiet`; `0` turns the mark off: see [Work progress bar](#work-progress-bar) |
 | `CLAUDE_USAGE_PROGRESS_STALE_HOURS` | `8` | Hours untouched before a progress bar hides, once its session has gone quiet too |
 | `CLAUDE_USAGE_PROGRESS_EXPIRE_HOURS` | `3` | Hours untouched before a progress bar without an estimate expires, however busy its session is (one with an estimate: twice it, at least 30 minutes); `0` turns expiry off |
@@ -881,12 +884,12 @@ fields are simply absent.
 **Model switches are annotated with live usage.** `install.sh` wires
 `bin/model-switch-hook.py` to the `PreModelSwitch` and `PostModelSwitch`
 events. Before a `/model` switch applies, the hook puts the real 5h/weekly
-% (and the tracked model's weekly estimate, when the switch lands on that
-model) into the transcript as a system message, so the numbers are in
+% (and the tracked model's weekly %, live or estimated, when the switch lands
+on that model) into the transcript as a system message, so the numbers are in
 front of Claude at the exact moment it's deciding to move onto a scarcer
 pool, not discovered a few turns later from the bar. Set
 `CLAUDE_USAGE_SWITCH_BLOCK_PCT=95` (any %) to go further and *deny* a switch
-onto the tracked model once its estimate is at or past that: a pool that's
+onto the tracked model once its weekly % is at or past that: a pool that's
 already spent just converts the next prompt into a rate-limit error. Off by
 default.
 
@@ -932,14 +935,20 @@ whole weekly budget.
 **How the read works, and what it never does.** `bin/usage-oauth-pull.py`
 reads the OAuth token Claude Code already holds for this machine (the macOS
 keychain item `Claude Code-credentials`, or `~/.claude/.credentials.json`
-elsewhere), uses it for one request inside that process, and never writes,
-prints or logs it; only percentages, reset times and shares land in
-`~/.claude/scripts/usage-oauth.json`. The pull runs detached, at most once
-every five minutes, and never on a render's critical path: a redraw reads
+when there is none), uses it for one request inside that process, and never
+writes, prints or logs it. The request carries that token, and no prompts,
+code or file names. Percentages, reset times, shares and the limits' names
+and severity land in `~/.claude/scripts/usage-oauth.json`. The pull runs
+detached, at most once every five minutes (every two while it keeps
+failing), and never on a render's critical path: a redraw reads
 the last file and, if that is stale, starts one pull in the background
-(one at a time, under a lock file) without waiting for it. Any failure (
-no token, offline, a 401, a changed response) leaves the previous file in
-place and the gauge falls back to the estimate below. The pull is on by
+(one at a time, under a lock file) without waiting for it. Any failure
+(no token, offline, a 401, a response it cannot read at all) leaves the
+previous file in place, and once that reading is too old the gauge falls back
+to the estimate below. A response that can be read but lacks the tracked
+model's limit does replace the file, and the bar moves to the estimate at
+once; if that is stale, it shows the last known % marked
+`(refreshes next msg!)`. `/gauge-calibrate` pulls at once. The pull is on by
 default; `CLAUDE_USAGE_OAUTH_PULL=0` turns it off entirely. The row then
 reads e.g. `fable: 80% (resets 4d 22h)`, and `--json` says where the number
 came from (`"source": "live"`) along with the pool's share of the weekly
@@ -965,10 +974,11 @@ flagging itself stale rather than showing a confident wrong number: after
 `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS` (default 12h) without re-anchoring,
 or the moment the real weekly-all-models % has moved more than
 `CLAUDE_USAGE_FABLE_DRIFT_THRESHOLD` points (default 2) beyond what local
-usage since the anchor accounts for. Staleness looks calm in the bar: the
-last known % stays up, marked `(refreshes next msg!)`, and the explicit
-`stale, run /gauge-calibrate` text appears only when there is no last known
-number at all.
+usage since the anchor accounts for. Staleness starts out calm in the bar:
+the last known % stays up, marked `(refreshes next msg!)`. Once it has lasted
+longer than `CLAUDE_USAGE_FABLE_MAX_CAL_AGE_HOURS`, the mark gives the hours
+(`stale 13h`) and names `/gauge-calibrate`. With no last known number, the
+row reads `stale, run /gauge-calibrate` from the start.
 
 **The count never slows the status line.** A week of transcripts can run
 past a gigabyte, so the redraw doesn't count them itself: it reads the
@@ -994,10 +1004,11 @@ to (default `fable`) off `claude.ai/settings/usage` as well. The three silent
 triggers from v0.10.0 still exist for the fallback: a `PostToolUse` hook
 on Agent-tool dispatches of the tracked model
 (`bin/fable-agent-posttooluse-hook.py`), the SessionStart check, and the
-`UserPromptSubmit` backstop (`bin/fable-stale-prompt-hook.py`), and all
-three stay quiet while the live reading is showing, since nothing is stale
-then. A 0% reading can't derive a cap, so it keeps whatever cap is already
-on file rather than discarding it.
+`UserPromptSubmit` backstop (`bin/fable-stale-prompt-hook.py`). The last two
+stay quiet while the live reading is showing, since nothing is stale then; a
+dispatch still asks for one fresh pull at your next prompt. A 0% reading
+can't derive a cap, so it keeps whatever cap is already on file rather than
+discarding it.
 
 ### Free limit resets
 
@@ -1056,13 +1067,15 @@ happened it can't verify.
 ## Optional: background watcher
 
 `launchd/com.example.claude-usage-watch.plist.example` runs `usage-watch.py`
-every 15 minutes and fires a native macOS notification when either number in
-the cache crosses your threshold. It can only act on what's already cached,
-though: the real numbers only arrive while a Claude Code session's
+every 15 minutes and fires a native macOS notification when a number in the
+cache (5-hour, weekly or the tracked model's) crosses your threshold. The
+5-hour and weekly numbers only arrive while a Claude Code session's
 statusline is actively rendering, so if you go hours without opening Claude
 Code, the watcher is alerting on the last real reading it has, not a live
-one. It never estimates a number to fill the gap; it just tells you, always,
-exactly what Claude Code last reported.
+one. It never estimates those two. The tracked model's number can be the
+[local estimate](#per-model-weekly-pool-eg-fable); the watcher notifies you
+once when that estimate goes stale, and checking it can start the same usage
+pull a redraw does.
 
 ```bash
 sed "s|__HOME__|$HOME|g; s|__PYTHON3__|$(command -v python3)|g" \
@@ -1082,23 +1095,31 @@ worked, but it was an approximation with a manual step for every number.
 Once Claude Code started handing the real percentage straight to the
 statusline command, there was no reason to keep estimating the 5-hour and
 weekly-all-models figures: those now show the exact same number the
-settings page does, automatically, with nothing to calibrate. The old
-estimate mechanism still earns its keep for the one number that has no
-real API at all, a separate model's weekly pool (Fable), but it's opt-in.
+settings page does, automatically, with nothing to calibrate. A separate
+model's weekly pool (Fable) isn't in that payload. Since 0.32.0 it is read
+from Anthropic's usage endpoint, on by default, and the old estimate is the
+fallback when no recent reading is available.
 
 ## What's not included, on purpose
 
-- **A per-model weekly breakdown from Anthropic's own API**: `rate_limits`
-  doesn't expose one, and there's no other API for it. "5-hour" and "weekly
-  (all models)" are the only numbers that come straight from Anthropic's
-  backend. An optional, opt-in calculation for one model is available (see
-  above) for accounts with their own separate pool.
+- **A row for every model's weekly pool**: the bar shows one, the model
+  `CLAUDE_USAGE_TRACK_MODEL` names. `usage-oauth-pull.py --json` prints every
+  pool the gauge read from Anthropic's usage endpoint.
 - **Email/push delivery**: the watcher uses stock macOS `osascript` only.
   No SMTP, no third-party notification service, nothing account-specific.
 - **Stored credentials of any kind**: nothing here logs into `claude.ai`,
-  stores a session cookie, or holds an API key. The only data source is the
-  stdin payload Claude Code itself already sends to the statusline command
-  you configured.
+  stores a session cookie, or holds an API key. By default it does read the
+  sign-in token Claude Code already stores, sends it only to
+  `https://api.anthropic.com/api/oauth/usage`, and keeps no copy;
+  `CLAUDE_USAGE_OAUTH_PULL=0` turns that off (see
+  [above](#per-model-weekly-pool-eg-fable)).
+- **Data sent anywhere else**: the only other address the scripts contact on
+  their own is GitHub, to [look for a release](#keeping-it-updated). The
+  [star question](#a-star-asked-once) goes through the GitHub CLI, and
+  `/gauge-calibrate` can have Claude open `claude.ai/settings/usage` in your
+  browser. Claude Code's transcripts are read on your machine, for token
+  counts and session titles. What the hooks add to a session, such as your
+  percentages, goes to Anthropic with the rest of that conversation.
 - **`launchd` auto-registration**: a template is provided, but `install.sh`
   won't load it for you; the Python interpreter path and your username are
   yours to fill in, one `sed` command, above.
