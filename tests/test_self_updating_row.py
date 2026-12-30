@@ -44,7 +44,8 @@ def env_for(home, extra=None):
            if not k.startswith("CLAUDE_USAGE") and not k.startswith("GIT_") and k not in STRIPPED}
     env.update({"HOME": home, "USERPROFILE": home, "PYTHONUTF8": "1", "COLUMNS": "200",
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "XDG_CONFIG_HOME": home,
-                "CLAUDE_USAGE_PROGRESS_LIVE": "0"})
+                "CLAUDE_USAGE_PROGRESS_LIVE": "0",
+                "CLAUDE_USAGE_OAUTH_PULL": "0"})  # no network, no keychain
     env.update(extra or {})
     return env
 

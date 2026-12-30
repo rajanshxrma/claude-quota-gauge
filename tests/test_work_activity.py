@@ -39,7 +39,8 @@ def env_for(home, extra=None):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("CLAUDE_USAGE") and k not in STRIPPED}
     env.update({"HOME": home, "USERPROFILE": home, "PYTHONUTF8": "1", "COLUMNS": "200",
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "CLAUDE_USAGE_OAUTH_PULL": "0"})  # no network, no keychain
     env.update(extra or {})
     return env
 
