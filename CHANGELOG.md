@@ -4,6 +4,21 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.34.1] - 2026-12-30
+
+### Fixed
+- **The usage pull reads the 5-hour limit under Claude Code's own name for it,
+  `session`.** It only knew `five_hour`. The 5-hour number on the status line
+  was never affected: it comes from Claude Code itself. A limit the pull does
+  not know is now named in its output and in `usage-oauth.json` instead of
+  disappearing.
+- **The README and the installer say where data goes.** The README still said
+  the status line's input was the only source and that nothing was estimated,
+  and `install.sh` called the per-model number opt-in. Since 0.32.0 the gauge
+  also reads Anthropic's usage endpoint, by default, and estimates when it
+  cannot.
+- **No test asks the keychain for the sign-in token.** Four did.
+
 ## [0.34.0] - 2026-12-23
 
 ### Added
