@@ -102,6 +102,14 @@ class PoolsFromTheRealShape(unittest.TestCase):
         self.assertEqual(pools["opus"]["resets_at"], 1794042000)
         self.assertEqual(pools["five_hour"]["pct"], 3)
 
+    def test_the_5_hour_limit_is_read_under_the_name_the_server_gives_it(self):
+        # `limits` calls it "session", not "five_hour".
+        for kind in ("session", "five_hour"):
+            pools = self.m.pools_from({"five_hour": None, "limits": [
+                {"kind": kind, "percent": 38, "severity": "normal", "resets_at": 1794042000}]})
+            self.assertEqual(pools["five_hour"]["pct"], 38, kind)
+            self.assertEqual(pools["five_hour"]["resets_at"], 1794042000)
+
     def test_garbage_gives_nothing(self):
         self.assertEqual(self.m.pools_from(None), {})
         self.assertEqual(self.m.pools_from([1, 2]), {})
@@ -216,6 +224,27 @@ class ThePullScript(unittest.TestCase):
             self.assertNotIn(word, text)
         self.assertIn("fable", r.stdout)
         self.assertIn("80.0%", r.stdout)
+
+    def test_a_limit_it_does_not_know_is_named_not_dropped(self):
+        response = os.path.join(self.home, "response.json")
+        with open(response, "w") as f:
+            json.dump({"limits": [{"kind": "weekly_all", "percent": 26, "resets_at": 1798880400},
+                                  {"kind": "session", "percent": 5, "resets_at": 1798640000},
+                                  {"kind": "some_new_kind", "percent": 12, "resets_at": 1798640000}]}, f)
+        r = run(self.pull, self.home, ["--force", "--no-anchor"],
+                extra_env={"CLAUDE_USAGE_OAUTH_PULL": "1", "CLAUDE_USAGE_OAUTH_FIXTURE": response})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not read: some_new_kind", r.stdout)
+        with open(self.out) as f:
+            data = json.load(f)
+        self.assertEqual(data["unread_limits"], ["some_new_kind"])
+        self.assertEqual(set(data["pools"]), {"seven_day", "five_hour"})
+
+    def test_a_response_it_reads_in_full_names_nothing(self):
+        r = run(self.pull, self.home, ["--force", "--no-anchor"],
+                extra_env={"CLAUDE_USAGE_OAUTH_PULL": "1", "CLAUDE_USAGE_OAUTH_FIXTURE": FIXTURE})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("not read", r.stdout)
 
     def test_a_fresh_file_is_not_refetched_without_force(self):
         with open(self.out, "w") as f:

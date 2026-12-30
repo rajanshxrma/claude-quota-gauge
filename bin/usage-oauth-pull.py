@@ -15,8 +15,8 @@ What it keeps:
   - The token is read from where Claude Code stores it (the macOS keychain
     item "Claude Code-credentials", or ~/.claude/.credentials.json), used for
     one request inside this process, and never written, printed or logged.
-    Only percentages, reset times and the scoped pools' share of the weekly
-    budget land in usage-oauth.json.
+    Only percentages, reset times, the scoped pools' share of the weekly
+    budget and the names of limits land in usage-oauth.json.
   - One request at most every REFRESH_S seconds, never on a render's
     critical path: the status line starts this detached when the file is
     stale and keeps reading the last file it has.
@@ -125,8 +125,9 @@ def pools_from(payload):
 
     The response has two shapes side by side and this reads both:
       - `limits`: a list, one entry per active limit, `kind` weekly_all (the
-        shared weekly pool) or weekly_scoped (one model's own pool, named in
-        scope.model.display_name), each with percent, severity, resets_at.
+        shared weekly pool), session (the 5-hour one) or weekly_scoped (one
+        model's own pool, named in scope.model.display_name), each with
+        percent, severity, resets_at.
         A scoped entry's share of the whole weekly budget is in
         weekly_scoped_shares, matched by limit_index.
       - the older flat objects (five_hour, seven_day, seven_day_opus, ...),
@@ -180,10 +181,18 @@ def pools_from(payload):
             entry["display_name"] = str(label)
             entry["share"] = shares.get(idx)
             out[str(label).lower()] = entry
-        elif kind == "five_hour":
+        elif kind in ("session", "five_hour"):
             entry["display_name"] = "five_hour"
             out["five_hour"] = entry
     return out
+
+
+def unread_limits(payload):
+    """The kinds in `limits` that pools_from does not know. Without this a
+    renamed limit looks the same as one the account no longer has."""
+    known = ("weekly_all", "weekly_scoped", "session", "five_hour")
+    return sorted({str(lim["kind"]) for lim in payload.get("limits") or []
+                   if isinstance(lim, dict) and lim.get("kind") and lim["kind"] not in known})
 
 
 def load():
@@ -254,7 +263,7 @@ def refresh(force=False, anchor=True):
     pools = pools_from(payload)
     if not pools:
         return cur
-    data = {"fetched_at": now_ts, "pools": pools}
+    data = {"fetched_at": now_ts, "pools": pools, "unread_limits": unread_limits(payload)}
     tmp = OUT + ".tmp"
     try:
         with open(tmp, "w") as f:
@@ -280,6 +289,8 @@ def main(argv):
             if share.get("used_of_weekly") is not None:
                 extra = f"  ({share['used_of_weekly']:g} of {share['allowance_of_weekly']:g} weekly points)"
             print(f"{name:<12} {v['pct']:6.1f}%  resets_at={v['resets_at']}{extra}")
+        if data.get("unread_limits"):
+            print("not read: " + ", ".join(data["unread_limits"]) + " (limits this version does not know)")
     else:
         print("no usage data (pull disabled, no token, offline, or an unexpected response)")
     return 0
